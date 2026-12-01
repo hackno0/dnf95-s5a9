@@ -45,7 +45,8 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
     Strongway2019RewardProjection? strongwayRewards = null,
     DfoServer.Game.Raids.AntonRaidStart? raidStart = null,
     Func<Exception,bool>? altarProjectionBusy = null, SecretShopService? secretShop = null,
-    OnlineSessionDirectory? announcementOnline = null) : IGameCommandModule
+    OnlineSessionDirectory? announcementOnline = null,
+    Action<string, ushort, string, uint, int, string, bool>? onEpicPickedUp = null) : IGameCommandModule
 {
     // 进入次数耗尽必须走客户端已核对的 ACK16 246 提示分支。
     // EntryCost 统一返回 exhausted 原因，日/周及账号/角色账本都不能退化为静默 ACK。
@@ -1015,6 +1016,17 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                     receipt.Character, Guard);
         }
         await context.Reply(CmdPacketType.GET_ITEM, DungeonPickupPackets.Accepted(), "formal_pickup_ack", Guard);
+        if (onEpicPickedUp is not null && commit.Currency is null && commit.EpicPiece is null && commit.AccountMaterial is null &&
+            receipt.Character.Inventory.Find(destination) is { Core.ItemId: > 0 } pickedItem)
+        {
+            var pickedTemplate = items.Get(pickedItem.Core.ItemId);
+            if (pickedTemplate.Kind == ItemKind.Equipment && pickedTemplate.Rarity == 4)
+            {
+                var scene = context.Session.CurrentFormalDungeonScene();
+                onEpicPickedUp(context.Owner.Account, receipt.Character.Id, receipt.Character.Name,
+                    scene?.Entry.DungeonId ?? 0, pickedTemplate.Id, pickedTemplate.Name, scene?.Entry.HellParty is not null);
+            }
+        }
         if (result.PreviousQuests is { } previousQuests)
             await QuestProjection.ProgressAsync(context,previousQuests,receipt.Character,Guard,"formal_pickup_quest_conditions");
         return CommandResult.Handled;

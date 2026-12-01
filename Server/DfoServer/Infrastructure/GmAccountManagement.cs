@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using DfoServer.Game.Accounts;
@@ -15,6 +16,17 @@ internal sealed class GmAccountManagement(AuthenticationRepository repository, A
     {
         account = (account ?? "").Trim().ToLowerInvariant();
         if (!LoginCredentials.IsAccount(account)) throw new ArgumentException("账号应为1至30位字母、数字、下划线或短横线");
+        if (operation == "verify")
+        {
+            if (string.IsNullOrEmpty(password) || password.Length > 256) throw new UnauthorizedAccessException("账号或密码错误");
+            var verifyDigest = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(password))).ToLowerInvariant();
+            var verified = authentication.Verify(account, verifyDigest, IPAddress.Loopback, "gm-verify", TimeSpan.FromMinutes(1));
+            if (verified.Succeeded && verified.Identity is { } id)
+                return new { account, verified = true, disabled = false, revision = id.AuthGeneration };
+            if (verified.Failure == AuthenticationFailure.AccountDisabled)
+                throw new UnauthorizedAccessException("该账号已被停用");
+            throw new UnauthorizedAccessException("账号不存在或密码错误");
+        }
         if (operation is not ("register" or "password" or "status" or "delete")) throw new ArgumentException("未知账号操作");
         if (operation != "register" && expectedRevision < 0) throw new ArgumentException("账号版本无效，请重新读取");
         if (operation == "status" && disabled is null) throw new ArgumentException("请明确账号启用状态");

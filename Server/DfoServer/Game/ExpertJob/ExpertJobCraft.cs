@@ -2,6 +2,7 @@ using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.Game.Settings;
 using DfoServer.GameWorld.Items;
 
 namespace DfoServer.Game.ExpertJob;
@@ -13,10 +14,26 @@ internal sealed record ExpertJobCraftPlan(InventoryPlan Inventory, int Experienc
 
 internal static class ExpertJobCraft
 {
+    static bool TryChargeEnchanterExpFee(Character character, ref InventorySnapshot inventory, int newExperience,
+        OpsRulesSettings? opsRules, ref ushort error)
+    {
+        if (character.ExpertJobType != 1 || opsRules?.Current.EnchanterFee is not { Enabled: true } fee)
+            return true;
+        uint cost = fee.ComputeFeeGold(character.ExpertJobExperience, newExperience);
+        if (cost == 0) return true;
+        if (inventory.Gold < cost)
+        {
+            error = 19;
+            return false;
+        }
+        inventory = inventory with { Gold = inventory.Gold - cost };
+        return true;
+    }
+
     public static bool TryPlan(Character character, ExpertJobScriptCatalog scripts, ItemCatalog items,
         GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, uint recipeId, ushort count, ushort cardSlot,
         Func<int, int> next, DateTimeOffset now, out ExpertJobCraftPlan plan, out ushort error,
-        EnchantmentCatalog? enchantments = null)
+        EnchantmentCatalog? enchantments = null, OpsRulesSettings? opsRules = null)
     {
         plan = null!;
         error = 19;
@@ -24,7 +41,7 @@ internal static class ExpertJobCraft
             return false;
         if (cardSlot is not (0 or ushort.MaxValue))
             return TryPlanCard(character, scripts, items, goldLimits, pieces, (int)recipeId, count, cardSlot, next, now,
-                out plan, out error, enchantments);
+                out plan, out error, enchantments, opsRules);
         if (!scripts.TryRecipe(character.ExpertJobType, (int)recipeId, out var recipe))
             return false;
         int level = scripts.Level(character.ExpertJobType, character.ExpertJobExperience);
@@ -58,6 +75,7 @@ internal static class ExpertJobCraft
             inventory = grant.Plan.After;
         }
         int experience = scripts.AddExperience(character.ExpertJobType, character.ExpertJobExperience, gained);
+        if (!TryChargeEnchanterExpFee(character, ref inventory, experience, opsRules, ref error)) return false;
         plan = new(new(character.Inventory, inventory, "expert_job_compound", new(character, deadline)), experience, products, success, count - success);
         return true;
     }
@@ -65,7 +83,7 @@ internal static class ExpertJobCraft
     static bool TryPlanCard(Character character, ExpertJobScriptCatalog scripts, ItemCatalog items,
         GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, int recipeId, ushort count, ushort cardSlot,
         Func<int, int> next, DateTimeOffset now, out ExpertJobCraftPlan plan, out ushort error,
-        EnchantmentCatalog? enchantments)
+        EnchantmentCatalog? enchantments, OpsRulesSettings? opsRules = null)
     {
         plan = null!;
         error = 19;
@@ -139,6 +157,7 @@ internal static class ExpertJobCraft
             products = [new(recipe.BeadId, success)];
         }
         int experience = scripts.AddExperience(1, character.ExpertJobExperience, gained);
+        if (!TryChargeEnchanterExpFee(character, ref inventory, experience, opsRules, ref error)) return false;
         plan = new(new(character.Inventory, inventory, "expert_job_card", new(character, deadline)),
             experience, products, success, count - success);
         return true;
@@ -146,7 +165,8 @@ internal static class ExpertJobCraft
 
     public static bool TryPlanExtract(Character character, ExpertJobScriptCatalog scripts, ItemCatalog items,
         GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, short extractorSlot, byte targetListByte, short targetSlot,
-        Func<int, int> next, DateTimeOffset now, out ExpertJobCraftPlan plan, out ushort error)
+        Func<int, int> next, DateTimeOffset now, out ExpertJobCraftPlan plan, out ushort error,
+        OpsRulesSettings? opsRules = null)
     {
         plan = null!;
         error = 19;
@@ -201,15 +221,18 @@ internal static class ExpertJobCraft
         int gained = expMin;
         if (expMax > expMin) gained += next(expMax - expMin + 1);
         int experience = scripts.AddExperience(character.ExpertJobType, character.ExpertJobExperience, gained);
+        var extractAfter = grant.Plan.After;
+        if (!TryChargeEnchanterExpFee(character, ref extractAfter, experience, opsRules, ref error)) return false;
         long? deadline = new[] { extractor.ExpireTime, target.ExpireTime }.Where(value => value > 0).Select(value => (long?)value).Min();
-        plan = new(new(character.Inventory, grant.Plan.After, "expert_job_extract", new(character, deadline)), experience,
+        plan = new(new(character.Inventory, extractAfter, "expert_job_extract", new(character, deadline)), experience,
             rewards.GroupBy(reward => reward.ItemId).Select(group => new ExpertJobProduct(group.Key, group.Sum(reward => reward.Count))).ToArray(), 1, 0);
         return true;
     }
 
     public static bool TryPlanEnchant(Character character, InventoryEnchantmentService enchantments,
         ExpertJobScriptCatalog scripts, byte targetListByte, ushort targetSlot, byte sourceListByte, ushort sourceSlot,
-        long utcSeconds, out InventoryPlan inventory, out int experience, out ushort error, Func<int, int>? next = null)
+        long utcSeconds, out InventoryPlan inventory, out int experience, out ushort error, Func<int, int>? next = null,
+        OpsRulesSettings? opsRules = null)
     {
         inventory = null!;
         experience = character.ExpertJobExperience;
@@ -232,7 +255,16 @@ internal static class ExpertJobCraft
         inventory = result.Plan;
         var bead = character.Inventory.Find(source);
         if (bead is not null)
+        {
             experience = AddCardExp(character, scripts, experience, next ?? Random.Shared.Next);
+            var afterBead = inventory.After;
+            if (!TryChargeEnchanterExpFee(character, ref afterBead, experience, opsRules, ref error)) return false;
+            if (!ReferenceEquals(afterBead, inventory.After))
+                inventory = new InventoryPlan(inventory.Before, afterBead, inventory.Reason, inventory.CharacterPrecondition)
+                {
+                    EquipmentEnchant = inventory.EquipmentEnchant
+                };
+        }
         return true;
     }
 

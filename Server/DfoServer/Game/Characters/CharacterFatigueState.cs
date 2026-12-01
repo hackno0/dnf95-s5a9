@@ -17,25 +17,43 @@ internal sealed record CharacterFatigueState(ushort Used, ushort Maximum, ushort
     public const ushort BlackDiamondMaximum = OrdinaryMaximum + BlackDiamondBonus;
     public static CharacterFatigueState NewOrdinary => new(0, OrdinaryMaximum, 0, OrdinaryMaximum, 0, 0);
 
-    public CharacterFatigueState GrantBlackDiamondCapacity()
+    public CharacterFatigueState GrantBlackDiamondCapacity(ushort ordinaryMax = OrdinaryMaximum, ushort blackDiamondMax = BlackDiamondMaximum)
     {
         Validate();
-        return Maximum == OrdinaryMaximum
-            ? this with { Maximum = BlackDiamondMaximum, Remaining = checked((ushort)(Remaining + BlackDiamondBonus)) }
+        ushort bonus = (ushort)Math.Max(0, blackDiamondMax - ordinaryMax);
+        return Maximum == ordinaryMax && blackDiamondMax > ordinaryMax
+            ? this with { Maximum = blackDiamondMax, Remaining = checked((ushort)Math.Min(blackDiamondMax, Remaining + bonus)) }
             : this;
     }
 
-    public CharacterFatigueState ForBlackDiamond(bool active)
+    public CharacterFatigueState ForBlackDiamond(bool active, ushort ordinaryMax = OrdinaryMaximum, ushort blackDiamondMax = BlackDiamondMaximum)
     {
         Validate();
-        if (active) return GrantBlackDiamondCapacity();
-        // 保留已经消耗的黑钻容量，关闭后隐藏剩余附加池，续期不能再次补32点。
-        return Maximum == BlackDiamondMaximum ? this with
+        if (active)
         {
-            Maximum = OrdinaryMaximum,
-            Used = Math.Min(Used, OrdinaryMaximum),
-            Remaining = (ushort)Math.Max(0, Remaining - BlackDiamondBonus)
-        } : this;
+            if (Maximum < blackDiamondMax)
+            {
+                ushort diff = (ushort)(blackDiamondMax - Maximum);
+                return this with { Maximum = blackDiamondMax, Remaining = checked((ushort)Math.Min(blackDiamondMax, Remaining + diff)) };
+            }
+            return GrantBlackDiamondCapacity(ordinaryMax, blackDiamondMax);
+        }
+        ushort bonus = (ushort)Math.Max(0, blackDiamondMax - ordinaryMax);
+        if (Maximum == blackDiamondMax && blackDiamondMax > ordinaryMax)
+            return this with
+            {
+                Maximum = ordinaryMax,
+                Used = Math.Min(Used, ordinaryMax),
+                Remaining = (ushort)Math.Max(0, Remaining - bonus)
+            };
+        if (Maximum != ordinaryMax)
+            return this with
+            {
+                Maximum = ordinaryMax,
+                Used = Math.Min(Used, ordinaryMax),
+                Remaining = (ushort)Math.Min(ordinaryMax, Remaining)
+            };
+        return this;
     }
 
     public void Validate()

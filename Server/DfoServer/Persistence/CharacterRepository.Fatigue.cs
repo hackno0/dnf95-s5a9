@@ -33,12 +33,13 @@ internal sealed partial class CharacterRepository
         return state;
     }
 
-    static void CreateFatigue(SqliteConnection db, SqliteTransaction tx, string account, ushort id)
+    void CreateFatigue(SqliteConnection db, SqliteTransaction tx, string account, ushort id)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
+        var (ordinaryMax, blackDiamondMax) = EffectiveFatigueLimits();
         ushort maximum = ReadAccountWallet(db, account, tx).ContractExpiry(56) > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-            ? CharacterFatigueState.BlackDiamondMaximum : CharacterFatigueState.OrdinaryMaximum;
+            ? blackDiamondMax : ordinaryMax;
         command.CommandText = "INSERT INTO character_fatigue VALUES($id,$account,0,$maximum,0,$maximum,0,0)";
         command.Parameters.AddWithValue("$id", id);
         command.Parameters.AddWithValue("$account", account);
@@ -52,7 +53,8 @@ internal sealed partial class CharacterRepository
     public Character ResetDailyFatigue(AccountOwners.Lease owner, Character expected, int day, DateTimeOffset now) => owner.Execute(() =>
     {
         if (expected.Fatigue is not { } before || day <= before.ResetDay) return expected;
-        var target = FatigueDailyReset.Restore(before, day, expected.BlackDiamondExpiresAt > now.ToUnixTimeSeconds());
+        var (ordinaryMax, blackDiamondMax) = EffectiveFatigueLimits();
+        var target = FatigueDailyReset.Restore(before, day, expected.BlackDiamondExpiresAt > now.ToUnixTimeSeconds(), ordinaryMax, blackDiamondMax);
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ResetDailyFatigue", deferred: true);
         using var tx = write.Transaction;
@@ -96,7 +98,8 @@ internal sealed partial class CharacterRepository
 
     public Character GrantBlackDiamondFatigue(AccountOwners.Lease owner, Character expected, DateTimeOffset now) => owner.Execute(() =>
     {
-        bool expand = expected.Fatigue?.Maximum == CharacterFatigueState.OrdinaryMaximum;
+        var (ordinaryMax, blackDiamondMax) = EffectiveFatigueLimits();
+        bool expand = expected.Fatigue?.Maximum == ordinaryMax && blackDiamondMax > ordinaryMax;
         if (expected.BlackDiamondExpiresAt <= now.ToUnixTimeSeconds() ||
             !expand && expected.Inventory.StaminaUntil == 0) return expected;
         using var db = database.Open();
@@ -116,7 +119,7 @@ internal sealed partial class CharacterRepository
         if (query.ExecuteNonQuery() != 1) throw new InvalidOperationException("黑钻疲劳补齐revision冲突");
         if (expand)
         {
-            var target = current.Fatigue!.GrantBlackDiamondCapacity();
+            var target = current.Fatigue!.GrantBlackDiamondCapacity(ordinaryMax, blackDiamondMax);
             query.Parameters.AddWithValue("$maximum", target.Maximum);
             query.Parameters.AddWithValue("$remaining", target.Remaining);
             query.CommandText = "UPDATE character_fatigue SET maximum=$maximum,remaining=$remaining WHERE character_id=$id AND account=$account";

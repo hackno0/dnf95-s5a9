@@ -15,8 +15,19 @@
 - `--max-game-connections <16..2048>`（默认 `128`）：支持按服务器规格调整游戏连接与 Native 连接并发池上限（频道连接池按 `max(64, n/2)` 联动）。
 - `--min-clear-ms <0..600000>`（默认 `0` 关闭）+ `--fast-clear-action <Audit|Reject>`（默认 `Audit`）：在正式副本结算提交前校验通关耗时（自动豁免练习模式、新角色教学、修炼场 `5000` 与职业体验 `7142`）；低于阈值时记录 `WARN` 事件 `dungeon_fast_clear_anomaly` / `dungeon_fast_clear_rejected`，`Reject` 模式下拒发本次结算。
 
-### 3. 后续计划（阶段 2–5）
-- **阶段 2**：90 源端 → 95JP 2.2.7 离线数据迁移工具（含 395 种未命中物品映射表与干跑核对）。
-- **阶段 3**：统一服务端控制平台 + 带图标 Web GM 后台 + `bcrypt` 老号无缝登录迁移网关 + 新号注册/CDK。
-- **阶段 4**：Windows 玩家端独立登录器（对接控台、自动配置联机地址与宽屏/插件选项）。
-- **阶段 5**：Windows / Linux x64 生产部署包与运维脚本整理。
+### 3. 阶段 2（2026-12-01 完成）：90 → 95 PVF/NPK 融合 + 90 运营规则 + 服务端控制中心与 GM 后台 + 独立登录器
+- **PVF & NPK 无损融合工具（`Tools/Pvf90Fusion/`）**：
+  - 完整逆向并逐字节验证 95JP `protected_nkpi`（`0x69706B6E`）归档写入与 `"hash"` 索引区重构算法（与 95JP 2.2.7 `16,479,328 B` 及 90 R4 `12,775,708 B` 逐字节一致）。
+  - 完成 90 源端 PVF 全部改造点与 96 个定制 NPK 对 95JP 2.2.7（7,805 个 NPK / 330,547 条 IMG）的全量冲突审计。
+  - 实现 `build-core`（核心玩法融合，11 处精准替换 + 779 条追加）、`build-full`（含暖暖/配套/樱花外观，25 处替换 + 90,160 条追加，跳过 `420960000..420960111` 保护 95 原生神器克隆）及 `pack-npk-overlay`（零冲突 85 个 NPK 清单 + 165 条缺失 IMG 增量 NPK 包）。两版融合 PVF 均已通过 `DfoServer` 实机满载启动与物品解析验证。
+- **服务端 90 运营规则热更新（`Server/DfoServer/`）**：
+  - 遵循 `S5A9001` 分层约束新增 `Game/Settings/OpsRulesSettings.cs` 与 `Infrastructure/OpsRulesConfiguration.cs`（`Data/ops-rules.json` 乐观锁热重载）。
+  - 实装 7 项 90 核心机制：普通/黑钻可配疲劳上限（188/328）、装扮徽章随机单提取器（`10009990`）、附魔师 `28,117` 金币/经验扣费与原子回滚、禁止自行退会开关、深渊装备掉落数量倍率（150%）+ 史诗阶梯点券返利与 `abyss-events.jsonl` 榜源、团本二阶段权重加赠 `840266003` 代币券礼盒邮件、以及 GM 全服广播（`POST /api/broadcast`）与账号 PBKDF2 校验（`POST /api/accounts/verify`）。
+- **统一服务端控制中心 & Web GM 后台（`Tools/OpsControlCenter/`）**：
+  - 完整复刻并超越 90 端管理平台：管理员 PBKDF2-SHA256 登录与防爆破锁定、`DfoServer` 进程启动/优雅停服（`stop.request`）/重启与实时日志、SQLite Online Backup API 定时与手动热备、28.5 万全物品秒搜 + 10.7 万真实 PNG 图标渲染、90 规则一键预设面板、95 原生掉落/AI/支援兵配置、批次 CDK 与全服口令码（防重发放）、邀请码与注册策略（开放/邀请/关闭、IP 限额、1000 点券新手礼）、账号共享特权卡每日福利、账号/IP 封禁踢线、每周深渊史诗排行、HTTP Range 206 + Strong ETag 客户端更新分发与全操作审计日志。
+- **Windows 独立玩家登录器（`Tools/PlayerLauncher/`）**：
+  - 复用 90 端 6 路并发下载器 `ParallelFileDownloader.cs` 实现高速 SHA256 增量更新；对接管理中心 PBKDF2 玩家鉴权与 `X-Player-Token` 福利防伪；内置 95JP 宽屏/原生档案、男鬼剑/女格斗模型与 4 大内置插件 INI 自动同步；按实证反汇编的 16 段 `?` CLI 参数直启 `ARAD.exe`（原生 PE 导入 `95JP.dll`）。
+- **部署手册与脚本**：新增 [README_FUSION.md](README_FUSION.md)、`Tools/OpsControlCenter/ops-control.example.json`、`Tools/Deploy/build-release.ps1`、`Tools/Deploy/start-ops-control.ps1`。
+
+### 4. 下一步（阶段 3，按用户确认优先级排期）
+- **90 源端 MySQL `dump.sql` → 95JP SQLite `game.db` 玩家数据离线迁移工具**（含 395 种未命中物品映射表、`bcrypt` 老号密码兼容与干跑对账）。

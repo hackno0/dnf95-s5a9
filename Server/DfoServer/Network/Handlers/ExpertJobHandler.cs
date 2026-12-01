@@ -19,7 +19,8 @@ namespace DfoServer.Network.Handlers;
 internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScriptCatalog scripts, ItemCatalog items,
     GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, InventoryProjection inventory, ServerLog log,
     TownPresence? presence = null, ExpertJobStoreBoard? stores = null,
-    InventoryEnchantmentService? enchantments = null, ExpertJobDisassembly? disassembly = null, ExpertJobEnchanting? cardEnchanting = null, OnlineSessionDirectory? online = null) : IGameCommandModule
+    InventoryEnchantmentService? enchantments = null, ExpertJobDisassembly? disassembly = null, ExpertJobEnchanting? cardEnchanting = null, OnlineSessionDirectory? online = null,
+    DfoServer.Game.Settings.OpsRulesSettings? opsRules = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands)
     {
@@ -108,7 +109,7 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
         }
         ushort craftError = 19;
         if (current is not null && ExpertJobCraft.TryPlan(current, scripts, items, goldLimits, pieces, parsed.First, parsed.Second,
-            parsed.Third, Random.Shared.Next, DateTimeOffset.UtcNow, out var craft, out craftError, enchantments?.Catalog))
+            parsed.Third, Random.Shared.Next, DateTimeOffset.UtcNow, out var craft, out craftError, enchantments?.Catalog, opsRules))
         {
             var crafted = context.Session.CommitExpertJobCraft(craft.Inventory, craft.Experience, craft.SuccessCount > 0 ? quests : null);
             if (!crafted.Accepted || crafted.Receipt is not { } craftedReceipt)
@@ -167,7 +168,7 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
         }
         else if (enchantments is not null)
             committed = context.Session.UseExpertJobBead(current, enchantments, scripts,
-                new(new(InventoryListType.Main, (short)parsed.Seventh), new(InventoryListType.Main, (short)parsed.Fifth), 0), quests);
+                new(new(InventoryListType.Main, (short)parsed.Seventh), new(InventoryListType.Main, (short)parsed.Fifth), 0), quests, opsRules);
         else committed = InventoryResult.Reject(19);
         if (!committed.Accepted || committed.Receipt is not { } craftedReceipt)
         {
@@ -213,7 +214,7 @@ internal sealed partial class ExpertJobHandler(QuestCatalog quests, ExpertJobScr
         var current = context.Session.CapturePersonalExpertJob();
         ushort error = 19;
         if (current is null || !ExpertJobCraft.TryPlanExtract(current, scripts, items, goldLimits, pieces, parsed.ExtractorSlot,
-            parsed.TargetList, parsed.TargetSlot, Random.Shared.Next, DateTimeOffset.UtcNow, out var craft, out error))
+            parsed.TargetList, parsed.TargetSlot, Random.Shared.Next, DateTimeOffset.UtcNow, out var craft, out error, opsRules))
         {
             await context.Reply(CmdPacketType.EXPERT_EXTRACTION, ExpertJobPackets.Fail(error == 0 ? (ushort)19 : error),
                 "expert_job_extract_rejected");

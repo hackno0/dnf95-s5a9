@@ -1,5 +1,6 @@
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Session;
+using DfoServer.Game.Settings;
 using DfoServer.GameWorld.Channels;
 
 namespace DfoServer.Game.Guild;
@@ -65,7 +66,7 @@ internal sealed record GuildManagementNotice(GuildManagementNoticeKind Kind, uin
 
 internal sealed class GuildManagementService(IGuildManagementStore store, OnlineSessionDirectory online,
     GuildInvitations invitations, GuildPermitRegistry permits, int memberLimit = 300, TimeProvider? clock = null,
-    GuildRankingService? ranking = null)
+    GuildRankingService? ranking = null, OpsRulesSettings? opsRules = null)
 {
     readonly TimeProvider time = clock ?? TimeProvider.System;
     public IGuildManagementStore Store => store;
@@ -126,8 +127,13 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
         return result;
     }
 
-    public GuildManagementCommit Change(GuildManagementIdentity actor, GuildManagementChange change) =>
-        store.ChangeGuildManagement(actor, change, Now);
+    public GuildManagementCommit Change(GuildManagementIdentity actor, GuildManagementChange change)
+    {
+        if (opsRules?.Current.ServerSettings.GuildLeaveDisabled == true &&
+            change.Action == GuildManagementAction.Leave && change.Target is null)
+            return new(36);
+        return store.ChangeGuildManagement(actor, change, Now);
+    }
 
     public GuildManagementTarget? Target(string name) => store.FindGuildManagementTarget(name);
 

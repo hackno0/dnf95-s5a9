@@ -28,6 +28,9 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         (promotionClock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds()));
     public DfoServer.GameWorld.Adventure.AdventureCatalog? AdventureCatalog => adventureCatalog;
     public FatigueBatteryCatalog? FatigueBatteryCatalog => growthCatalog?.FatigueBattery;
+    public DfoServer.Game.Settings.OpsRulesSettings? OpsRules { get; set; }
+    (ushort OrdinaryMax, ushort BlackDiamondMax) EffectiveFatigueLimits() =>
+        OpsRules?.FatigueLimits() ?? (CharacterFatigueState.OrdinaryMaximum, CharacterFatigueState.BlackDiamondMaximum);
     public Character[] List(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();

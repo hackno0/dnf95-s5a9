@@ -11,8 +11,13 @@ build/
 *.dmp
 *.pcap
 *.pvf
+*.PVF
 server.local.json
 *.local.json
+ops-control.json
+launcher.json
+OpsData/
+**/OpsData/
 **/Logs/
 **/server.lock
 **/launcher.lock
@@ -37,6 +42,9 @@ __pycache__/
 *.sqlite3
 dump.sql
 *.npk
+*.NPK
 *.img
+*.pack
+*.bak
 .env
 *.secret*

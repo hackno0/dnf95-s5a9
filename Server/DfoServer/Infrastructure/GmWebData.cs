@@ -19,7 +19,8 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     MonsterAiConfiguration? monsterAi = null, DungeonDropConfiguration? dropControl = null,
     GmAccountManagement? accountManagement = null, GmProgressManagement? progressManagement = null, GmSocialManagement? socialManagement = null,
     RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null,
-    GmInventoryManagement? inventoryManagement = null) : IGmWebData
+    GmInventoryManagement? inventoryManagement = null, OpsRulesConfiguration? opsRules = null,
+    AbyssEventSink? abyssEvents = null) : IGmWebData
 {
     public GmAudit Audit => audit;
 
@@ -70,6 +71,7 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         "monster-ai" when monsterAi is not null => monsterAi.Read(),
         "drop-control" when dropControl is not null => dropControl.Read(),
         "raid-start" when raidStartConfiguration is not null => raidStartConfiguration.Read(),
+        "ops-rules" when opsRules is not null => opsRules.Read(),
         _ => throw new InvalidOperationException("当前服务没有装配此运行配置")
     };
     public object SaveRuntimeConfiguration(string name, long expectedRevision, JsonElement configuration) => name switch
@@ -77,8 +79,11 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         "monster-ai" when monsterAi is not null => monsterAi.Save(expectedRevision, configuration),
         "drop-control" when dropControl is not null => dropControl.Save(expectedRevision, configuration),
         "raid-start" when raidStartConfiguration is not null => raidStartConfiguration.Save(expectedRevision, configuration),
+        "ops-rules" when opsRules is not null => opsRules.Save(expectedRevision, configuration),
         _ => throw new InvalidOperationException("当前服务没有装配此运行配置")
     };
+    public object ReadAbyssEvents(long afterSequence, int limit) =>
+        abyssEvents is null ? Array.Empty<AbyssDropEvent>() : abyssEvents.ReadSince(afterSequence, limit);
 
     public Task<bool> ForceReturnAsync(string account, string? name) => online.ForceReturnToSelectionAsync(account, name);
 

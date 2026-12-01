@@ -8,12 +8,14 @@ internal static class FatigueDailyReset
     public static DateTimeOffset NextReset(DateTimeOffset now, TimeZoneInfo zone) =>
         DfoServer.GameWorld.Time.ServiceDay.NextReset(now, zone);
 
-    public static CharacterFatigueState Restore(CharacterFatigueState state, int day, bool blackDiamond)
+    public static CharacterFatigueState Restore(CharacterFatigueState state, int day, bool blackDiamond,
+        ushort ordinaryMax = CharacterFatigueState.OrdinaryMaximum,
+        ushort blackDiamondMax = CharacterFatigueState.BlackDiamondMaximum)
     {
         state.Validate();
         if (day <= 0 || day > DateOnly.MaxValue.DayNumber) throw new ArgumentOutOfRangeException(nameof(day));
         if (day <= state.ResetDay) return state;
-        var capacity = state.ForBlackDiamond(blackDiamond);
-        return capacity with { Used = 0, Remaining = capacity.Maximum, ResetDay = day };
+        ushort targetMax = blackDiamond ? blackDiamondMax : ordinaryMax;
+        return state with { Used = 0, Maximum = targetMax, Remaining = targetMax, ResetDay = day };
     }
 }

@@ -2,12 +2,14 @@ using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.Game.Settings;
 using DfoServer.GameWorld.Items;
 
 namespace DfoServer.Game.ExpertJob;
 
 internal sealed class ExpertJobEnchanting(ExpertJobScriptCatalog scripts, ItemCatalog items, EnchantmentCatalog enchantments,
-    ExpertJobCompatibility compatibility, TimeProvider? clock = null, Func<int, int>? random = null)
+    ExpertJobCompatibility compatibility, TimeProvider? clock = null, Func<int, int>? random = null,
+    OpsRulesSettings? opsRules = null)
 {
     readonly ExpertJobCompatibility rules = compatibility.Validate();
     readonly TimeProvider time = clock ?? TimeProvider.System;
@@ -82,6 +84,15 @@ internal sealed class ExpertJobEnchanting(ExpertJobScriptCatalog scripts, ItemCa
                 var gain = scripts.MonsterCardExp(1, scripts.Level(1, character.ExpertJobExperience));
                 experience = scripts.AddExperience(1, experience,
                     (long)gain.Min + (gain.Max > gain.Min ? next(gain.Max - gain.Min + 1) : 0));
+                if (opsRules?.Current.EnchanterFee is { Enabled: true } fee)
+                {
+                    uint expFee = fee.ComputeFeeGold(character.ExpertJobExperience, experience);
+                    if (expFee > 0)
+                    {
+                        if (inventory.Gold < expFee) return null;
+                        inventory = inventory with { Gold = inventory.Gold - expFee };
+                    }
+                }
             }
             inventory.Validate();
             var plan = new InventoryPlan(character.Inventory, inventory, "expert_job_card_enchant", new(character, deadline, time))

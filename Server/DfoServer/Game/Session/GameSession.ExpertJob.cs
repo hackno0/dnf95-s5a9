@@ -139,7 +139,8 @@ internal sealed partial class GameSession
     });
 
     public InventoryResult UseExpertJobBead(Character expected, InventoryEnchantmentService enchantments,
-        ExpertJobScriptCatalog scripts, EnchantmentRequest request, QuestCatalog tutorialQuests)
+        ExpertJobScriptCatalog scripts, EnchantmentRequest request, QuestCatalog tutorialQuests,
+        DfoServer.Game.Settings.OpsRulesSettings? opsRules = null)
     {
         var capture = owner.Execute(() => (Allowed: CanUsePersonalExpertJob() && ReferenceEquals(Selected, expected),
             SelectionEpoch, Phase, Identity: formalDungeon?.Run.Snapshot.Identity));
@@ -153,7 +154,7 @@ internal sealed partial class GameSession
             return InventoryResult.Reject(InventoryEnchantmentService.Rejection);
         if (!ExpertJobCraft.TryPlanEnchant(expected, enchantments, scripts, (byte)request.Target.List, (ushort)request.Target.Index,
             (byte)request.Source.List, (ushort)request.Source.Index, DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            out var inventory, out int experience, out ushort error))
+            out var inventory, out int experience, out ushort error, opsRules: opsRules))
             return InventoryResult.Reject(error == 0 ? (ushort)19 : error);
         return owner.Execute(() =>
         {

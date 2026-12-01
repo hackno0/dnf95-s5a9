@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using DfoServer.Game.Settings;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
 
@@ -13,7 +14,8 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
     DungeonDropControlSettings? dropControl = null, LegacyHellDropPolicy? legacyHell = null,
     DungeonRiftEpicDropPolicy? riftEpics = null, PandemoniumRegionalDropPolicy? regional = null, AssaultMaterialDropPolicy? assaultMaterials = null,
     EpicRoad2019HiddenBossDropPolicy? epicRoadHiddenBoss = null, TayberrsDropPolicy? tayberrs = null,
-    CarbonCrystalDropPolicy? carbonCrystal = null, LostLandCrystalDropPolicy? lostLandCrystals = null)
+    CarbonCrystalDropPolicy? carbonCrystal = null, LostLandCrystalDropPolicy? lostLandCrystals = null,
+    OpsRulesSettings? opsRules = null)
 {
     public const string Rule = "pvf-monster-reference-v2";
     public static ImmutableArray<string> RetainedFields { get; } = ["drop prob[4]", "rarity row[3]",
@@ -58,10 +60,17 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
                 : Prepare(monster.MonsterId, monster.CandidateLevel, monster.RewardType, entry.Difficulty, entry.BasisLevel, entry.PartyMemberCount));
             if (riftEpics is not null) plan = riftEpics.Extend(plan, entry, monster);
             if (monster.HellRewardRolls > 0 && hellRewards is not null)
-                plan = hellRewards.Extend(plan, entry.BasisLevel ?? monster.CandidateLevel, entry.HellPartyMode,
-                    monster.HellRewardRolls, entry.Difficulty, entry.IsHellLegend || epicEquipment is not null || materials?.UsesHarlemFragments(entry) == true,
-                    epicEquipment, entry.IsInfernoParty ? entry.Maze.IsInfernoSpecial ? 13 : 11 : null,
-                    legacyHell?.EquipmentRange(entry), legacyHell?.MatchesOrdinaryReward(entry, monster) == true);
+            {
+                int hellPct = opsRules?.Current.ServerSettings.HellEquipmentCountPercent ?? 100;
+                int effectiveHellRolls = hellPct == 100
+                    ? monster.HellRewardRolls
+                    : (int)Math.Round(monster.HellRewardRolls * hellPct / 100.0, MidpointRounding.AwayFromZero);
+                if (effectiveHellRolls > 0)
+                    plan = hellRewards.Extend(plan, entry.BasisLevel ?? monster.CandidateLevel, entry.HellPartyMode,
+                        effectiveHellRolls, entry.Difficulty, entry.IsHellLegend || epicEquipment is not null || materials?.UsesHarlemFragments(entry) == true,
+                        epicEquipment, entry.IsInfernoParty ? entry.Maze.IsInfernoSpecial ? 13 : 11 : null,
+                        legacyHell?.EquipmentRange(entry), legacyHell?.MatchesOrdinaryReward(entry, monster) == true);
+            }
             if (legacyHell is not null) plan = legacyHell.Extend(plan, entry, monster);
             if (harlemEpics is not null) plan = harlemEpics.Extend(plan, entry, monster, hellRewards);
             if (harlemEpics is not null) plan = harlemEpics.ExtendLegendRare(plan, entry, monster);

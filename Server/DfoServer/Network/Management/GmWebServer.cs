@@ -39,6 +39,7 @@ internal interface IGmWebData
     object ManageCharacterSocial(Infrastructure.GmSocialChange change) => throw new InvalidOperationException("此服务未开放公会与婚姻管理");
     object ReadRuntimeConfiguration(string name) => throw new InvalidOperationException("此服务未开放运行配置接口");
     object SaveRuntimeConfiguration(string name, long expectedRevision, JsonElement configuration) => throw new InvalidOperationException("此服务未开放运行配置接口");
+    object ReadAbyssEvents(long afterSequence, int limit) => Array.Empty<object>();
     // 让在线角色回到选角界面（小退）；没有在线会话或角色不匹配返回 false。
     Task<bool> ForceReturnAsync(string account, string? name);
     // 断开该账号的在线连接（与重复登录顶号同一断线回调）；没有在线会话返回 false。

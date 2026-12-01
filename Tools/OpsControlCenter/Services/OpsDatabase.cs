@@ -1,0 +1,1155 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace OpsControlCenter.Services;
+
+public sealed record AdminUserRow(string Username, long CreatedAt);
+public sealed record RegisterPolicy(
+    string Mode, // open | invite | closed
+    int MaxPerIp,
+    bool BonusEnabled,
+    int BonusPoints,
+    string BonusCurrency,
+    bool MultiOpenEnabled);
+
+public sealed record InviteCodeRow(
+    string Code, int MaxUses, int UsedCount, int RewardCera, int RewardItemId, int RewardItemQty,
+    string Note, bool Disabled, long CreatedAt);
+
+public sealed record CdkCampaignRow(
+    long Id, string Name, string Mode, string? WordCode, int MaxPerAccount, int MaxTotal,
+    long? ExpiresAt, uint Gold, int Cera, int TokenCera, string ItemsJson, bool Enabled, long CreatedAt, int RedeemedCount);
+
+public sealed record CdkCodeRow(string Code, long CampaignId, string? UsedByAccount, string? UsedCharacter, long? UsedAt);
+
+public sealed record CdkRedemptionRow(
+    long Id, long CampaignId, string CampaignName, string Code, string Account, string CharacterName,
+    string DeliveryStatus, string DeliveryDetail, long CreatedAt);
+
+public sealed record BanRow(
+    long Id, string TargetType, string TargetValue, string Reason, long? ExpiresAt, string CreatedBy, long CreatedAt, long? RevokedAt);
+
+public sealed record PrivilegeAccountRow(string Account, long GrantedAt, long? ExpiresAt, string Note);
+
+public sealed record AbyssRankingRow(
+    int Rank, string WeekKey, int CharacterId, string CharacterName, string Account, int Epics, int CeraRewarded, string LastItemName, long UpdatedAt);
+
+public sealed record AuditLogRow(long Id, long Utc, string Operator, string Action, string Target, string Detail, bool Ok);
+
+public sealed record LauncherNoticeRow(long Id, string Title, string Content, string Category, bool Pinned, long CreatedAt);
+
+public sealed class OpsDatabase
+{
+    private readonly string connectionString;
+    private readonly object writeLock = new();
+    private readonly Dictionary<string, (int Fails, DateTimeOffset LockUntil)> loginFailures = new(StringComparer.OrdinalIgnoreCase);
+
+    public string DbPath { get; }
+
+    public OpsDatabase(string opsDataDir)
+    {
+        Directory.CreateDirectory(opsDataDir);
+        DbPath = Path.Combine(opsDataDir, "ops.db");
+        connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = DbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Shared
+        }.ToString();
+        InitializeSchema();
+    }
+
+    private SqliteConnection Open()
+    {
+        var conn = new SqliteConnection(connectionString);
+        conn.Open();
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
+        pragma.ExecuteNonQuery();
+        return conn;
+    }
+
+    private void InitializeSchema()
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS admin_users(
+                    username TEXT PRIMARY KEY,
+                    password_hash TEXT NOT NULL,
+                    password_salt TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS admin_sessions(
+                    token TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ops_kv(
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS launcher_notices(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'notice',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS register_ip_log(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account TEXT NOT NULL UNIQUE,
+                    ip TEXT NOT NULL,
+                    invite_code TEXT,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reg_ip ON register_ip_log(ip);
+                CREATE TABLE IF NOT EXISTS register_bonus_ledger(
+                    account TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    points INTEGER NOT NULL,
+                    currency TEXT NOT NULL,
+                    character_name TEXT,
+                    granted_at INTEGER,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS invite_codes(
+                    code TEXT PRIMARY KEY,
+                    max_uses INTEGER NOT NULL DEFAULT 1,
+                    used_count INTEGER NOT NULL DEFAULT 0,
+                    reward_cera INTEGER NOT NULL DEFAULT 0,
+                    reward_item_id INTEGER NOT NULL DEFAULT 0,
+                    reward_item_qty INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    disabled INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS invite_redemptions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    code TEXT NOT NULL,
+                    account TEXT NOT NULL,
+                    ip TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cdk_campaigns(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    word_code TEXT UNIQUE,
+                    max_per_account INTEGER NOT NULL DEFAULT 1,
+                    max_total INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER,
+                    gold INTEGER NOT NULL DEFAULT 0,
+                    cera INTEGER NOT NULL DEFAULT 0,
+                    token_cera INTEGER NOT NULL DEFAULT 0,
+                    items_json TEXT NOT NULL DEFAULT '[]',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cdk_codes(
+                    code TEXT PRIMARY KEY,
+                    campaign_id INTEGER NOT NULL,
+                    used_by_account TEXT,
+                    used_character TEXT,
+                    used_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_cdk_campaign ON cdk_codes(campaign_id);
+                CREATE TABLE IF NOT EXISTS cdk_redemptions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    campaign_id INTEGER NOT NULL,
+                    code TEXT NOT NULL,
+                    account TEXT NOT NULL,
+                    character_name TEXT NOT NULL,
+                    delivery_status TEXT NOT NULL,
+                    delivery_detail TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cdk_redemptions_acct ON cdk_redemptions(campaign_id, account);
+                CREATE TABLE IF NOT EXISTS player_bans(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    target_type TEXT NOT NULL,
+                    target_value TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    expires_at INTEGER,
+                    created_by TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    revoked_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_bans_lookup ON player_bans(target_type, target_value);
+                CREATE TABLE IF NOT EXISTS privilege_card_accounts(
+                    account TEXT PRIMARY KEY,
+                    granted_at INTEGER NOT NULL,
+                    expires_at INTEGER,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS privilege_daily_claims(
+                    account TEXT NOT NULL,
+                    service_day INTEGER NOT NULL,
+                    character_name TEXT NOT NULL,
+                    gold INTEGER NOT NULL,
+                    cera INTEGER NOT NULL,
+                    items_json TEXT NOT NULL,
+                    claimed_at INTEGER NOT NULL,
+                    PRIMARY KEY(account, service_day)
+                );
+                CREATE TABLE IF NOT EXISTS legacy_bcrypt_accounts(
+                    account TEXT PRIMARY KEY,
+                    bcrypt_hash TEXT NOT NULL,
+                    migrated_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS abyss_ranking_totals(
+                    week_key TEXT NOT NULL,
+                    character_id INTEGER NOT NULL,
+                    character_name TEXT NOT NULL,
+                    account TEXT NOT NULL,
+                    epics INTEGER NOT NULL DEFAULT 0,
+                    cera_rewarded INTEGER NOT NULL DEFAULT 0,
+                    last_item_name TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(week_key, character_id)
+                );
+                CREATE TABLE IF NOT EXISTS ops_audit_log(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    utc INTEGER NOT NULL,
+                    operator TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    ok INTEGER NOT NULL
+                );
+                """;
+            cmd.ExecuteNonQuery();
+
+            // 默认注册策略（严格对齐 90 live_ops_settings_20261201.json）
+            if (GetKvRaw(conn, "register_policy") is null)
+            {
+                var def = new RegisterPolicy("open", 1, true, 1000, "cera", false);
+                SetKvRaw(conn, "register_policy", JsonSerializer.Serialize(def, OpsControlOptions.Json));
+            }
+            // 默认公告
+            cmd.CommandText = "SELECT COUNT(*) FROM launcher_notices";
+            if ((long)cmd.ExecuteScalar()! == 0)
+            {
+                cmd.CommandText = "INSERT INTO launcher_notices(title,content,category,pinned,created_at) VALUES($t,$c,'notice',1,$now)";
+                cmd.Parameters.AddWithValue("$t", "欢迎来到 轮回 95 融合服");
+                cmd.Parameters.AddWithValue("$c", "已完整融合 90 端核心玩法（在线满勤奖励、305 异界徽章、6 档代币券、赛丽亚副职包、188/328 疲劳与深渊福利）与 95JP 2.2.7 全部 95 级内容！");
+                cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                cmd.ExecuteNonQuery();
+            }
+        }
+    }
+
+    // =========================================================================
+    // Admin Auth & Lockout
+    // =========================================================================
+    public (bool Created, string? InitialPassword) EnsureDefaultAdmin()
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var chk = conn.CreateCommand();
+            chk.CommandText = "SELECT COUNT(*) FROM admin_users";
+            if ((long)chk.ExecuteScalar()! > 0) return (false, null);
+
+            string initPwd = Environment.GetEnvironmentVariable("OPS_ADMIN_PASSWORD") ?? "Admin@95S5A9";
+            CreateOrUpdateAdminCore(conn, "admin", initPwd);
+            return (true, initPwd);
+        }
+    }
+
+    private static (string Hash, string Salt) HashPassword(string password)
+    {
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(password, salt, 120_000, HashAlgorithmName.SHA256, 32);
+        return (Convert.ToHexString(hash), Convert.ToHexString(salt));
+    }
+
+    private static bool VerifyPassword(string password, string hexHash, string hexSalt)
+    {
+        byte[] salt = Convert.FromHexString(hexSalt);
+        byte[] expected = Convert.FromHexString(hexHash);
+        byte[] actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, 120_000, HashAlgorithmName.SHA256, 32);
+        return CryptographicOperations.FixedTimeEquals(actual, expected);
+    }
+
+    private static void CreateOrUpdateAdminCore(SqliteConnection conn, string username, string password)
+    {
+        var (hash, salt) = HashPassword(password);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO admin_users(username,password_hash,password_salt,created_at)
+            VALUES($u,$h,$s,$now)
+            ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, password_salt=excluded.password_salt
+            """;
+        cmd.Parameters.AddWithValue("$u", username);
+        cmd.Parameters.AddWithValue("$h", hash);
+        cmd.Parameters.AddWithValue("$s", salt);
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        cmd.ExecuteNonQuery();
+    }
+
+    public (bool Ok, string? Token, string? Error) AdminLogin(string username, string password, string clientIp)
+    {
+        lock (writeLock)
+        {
+            string lockKey = $"{clientIp}:{username}";
+            if (loginFailures.TryGetValue(lockKey, out var state) && state.LockUntil > DateTimeOffset.UtcNow)
+                return (false, null, "登录失败次数过多，请 10 分钟后再试");
+
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT password_hash, password_salt FROM admin_users WHERE username=$u";
+            cmd.Parameters.AddWithValue("$u", username);
+            using var reader = cmd.ExecuteReader();
+            bool valid = reader.Read() && VerifyPassword(password, reader.GetString(0), reader.GetString(1));
+            reader.Close();
+
+            if (!valid)
+            {
+                int fails = (loginFailures.TryGetValue(lockKey, out var prev) ? prev.Fails : 0) + 1;
+                var until = fails >= 5 ? DateTimeOffset.UtcNow.AddMinutes(10) : DateTimeOffset.MinValue;
+                loginFailures[lockKey] = (fails, until);
+                return (false, null, fails >= 5 ? "连续失败 5 次，已锁定 10 分钟" : $"用户名或密码错误（剩余尝试 {5 - fails} 次）");
+            }
+
+            loginFailures.Remove(lockKey);
+            string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long exp = DateTimeOffset.UtcNow.AddHours(12).ToUnixTimeSeconds();
+            using var ins = conn.CreateCommand();
+            ins.CommandText = "INSERT INTO admin_sessions(token,username,expires_at,created_at) VALUES($t,$u,$e,$now)";
+            ins.Parameters.AddWithValue("$t", token);
+            ins.Parameters.AddWithValue("$u", username);
+            ins.Parameters.AddWithValue("$e", exp);
+            ins.Parameters.AddWithValue("$now", now);
+            ins.ExecuteNonQuery();
+            return (true, token, null);
+        }
+    }
+
+    public string? ValidateAdminToken(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT username, expires_at FROM admin_sessions WHERE token=$t";
+        cmd.Parameters.AddWithValue("$t", token);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        if (r.GetInt64(1) < DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return null;
+        return r.GetString(0);
+    }
+
+    public void LogoutAdmin(string token)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM admin_sessions WHERE token=$t";
+            cmd.Parameters.AddWithValue("$t", token);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public bool ChangeAdminPassword(string username, string oldPwd, string newPwd, out string error)
+    {
+        error = "";
+        if (newPwd.Length < 6) { error = "新密码长度至少 6 位"; return false; }
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT password_hash, password_salt FROM admin_users WHERE username=$u";
+            cmd.Parameters.AddWithValue("$u", username);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read() || !VerifyPassword(oldPwd, r.GetString(0), r.GetString(1)))
+            {
+                error = "旧密码不正确";
+                return false;
+            }
+            r.Close();
+            CreateOrUpdateAdminCore(conn, username, newPwd);
+            return true;
+        }
+    }
+
+    // =========================================================================
+    // KV & Registration Policy & Notices
+    // =========================================================================
+    private static string? GetKvRaw(SqliteConnection conn, string key)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT value FROM ops_kv WHERE key=$k";
+        cmd.Parameters.AddWithValue("$k", key);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    private static void SetKvRaw(SqliteConnection conn, string key, string value)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO ops_kv(key,value,updated_at) VALUES($k,$v,$now)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+            """;
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$v", value);
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        cmd.ExecuteNonQuery();
+    }
+
+    public RegisterPolicy GetRegisterPolicy()
+    {
+        using var conn = Open();
+        string? raw = GetKvRaw(conn, "register_policy");
+        return raw is null
+            ? new RegisterPolicy("open", 1, true, 1000, "cera", false)
+            : JsonSerializer.Deserialize<RegisterPolicy>(raw, OpsControlOptions.Json) ?? new("open", 1, true, 1000, "cera", false);
+    }
+
+    public void SaveRegisterPolicy(RegisterPolicy policy)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            SetKvRaw(conn, "register_policy", JsonSerializer.Serialize(policy, OpsControlOptions.Json));
+        }
+    }
+
+    public List<LauncherNoticeRow> ListNotices()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id,title,content,category,pinned,created_at FROM launcher_notices ORDER BY pinned DESC, id DESC LIMIT 50";
+        using var r = cmd.ExecuteReader();
+        var list = new List<LauncherNoticeRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt32(4) != 0, r.GetInt64(5)));
+        return list;
+    }
+
+    public long AddNotice(string title, string content, string category, bool pinned)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO launcher_notices(title,content,category,pinned,created_at) VALUES($t,$c,$cat,$p,$now); SELECT last_insert_rowid();";
+            cmd.Parameters.AddWithValue("$t", title);
+            cmd.Parameters.AddWithValue("$c", content);
+            cmd.Parameters.AddWithValue("$cat", string.IsNullOrWhiteSpace(category) ? "notice" : category);
+            cmd.Parameters.AddWithValue("$p", pinned ? 1 : 0);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public void DeleteNotice(long id)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM launcher_notices WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // =========================================================================
+    // Registration IP Check & Bonus Ledger
+    // =========================================================================
+    public int CountRegistrationsByIp(string ip)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM register_ip_log WHERE ip=$ip";
+        cmd.Parameters.AddWithValue("$ip", ip);
+        return checked((int)(long)cmd.ExecuteScalar()!);
+    }
+
+    public void RecordRegistration(string account, string ip, string? inviteCode, RegisterPolicy policy)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT OR IGNORE INTO register_ip_log(account,ip,invite_code,created_at) VALUES($a,$ip,$ic,$now)";
+            cmd.Parameters.AddWithValue("$a", account);
+            cmd.Parameters.AddWithValue("$ip", ip);
+            cmd.Parameters.AddWithValue("$ic", (object?)inviteCode ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.ExecuteNonQuery();
+
+            if (policy.BonusEnabled && policy.BonusPoints > 0)
+            {
+                using var bonus = conn.CreateCommand();
+                bonus.CommandText = """
+                    INSERT OR IGNORE INTO register_bonus_ledger(account,status,points,currency,created_at)
+                    VALUES($a,'pending',$pts,$cur,$now)
+                    """;
+                bonus.Parameters.AddWithValue("$a", account);
+                bonus.Parameters.AddWithValue("$pts", policy.BonusPoints);
+                bonus.Parameters.AddWithValue("$cur", policy.BonusCurrency);
+                bonus.Parameters.AddWithValue("$now", now);
+                bonus.ExecuteNonQuery();
+            }
+        }
+    }
+
+    public (string Status, int Points, string Currency)? GetRegisterBonus(string account)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT status, points, currency FROM register_bonus_ledger WHERE account=$a";
+        cmd.Parameters.AddWithValue("$a", account);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return (r.GetString(0), r.GetInt32(1), r.GetString(2));
+    }
+
+    public bool TryMarkRegisterBonusGranted(string account, string characterName)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE register_bonus_ledger SET status='granted', character_name=$ch, granted_at=$now WHERE account=$a AND status='pending'";
+            cmd.Parameters.AddWithValue("$a", account);
+            cmd.Parameters.AddWithValue("$ch", characterName);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    // =========================================================================
+    // Invite Codes
+    // =========================================================================
+    public List<InviteCodeRow> ListInvites()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT code,max_uses,used_count,reward_cera,reward_item_id,reward_item_qty,note,disabled,created_at FROM invite_codes ORDER BY created_at DESC LIMIT 500";
+        using var r = cmd.ExecuteReader();
+        var list = new List<InviteCodeRow>();
+        while (r.Read())
+            list.Add(new(r.GetString(0), r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetString(6), r.GetInt32(7) != 0, r.GetInt64(8)));
+        return list;
+    }
+
+    public List<string> CreateInvites(int count, int maxUses, int rewardCera, int rewardItemId, int rewardItemQty, string note, string? customCode)
+    {
+        var created = new List<string>();
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            int n = !string.IsNullOrWhiteSpace(customCode) ? 1 : Math.Clamp(count, 1, 200);
+            for (int i = 0; i < n; i++)
+            {
+                string code = !string.IsNullOrWhiteSpace(customCode)
+                    ? customCode.Trim().ToUpperInvariant()
+                    : "INV-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(4));
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO invite_codes(code,max_uses,used_count,reward_cera,reward_item_id,reward_item_qty,note,disabled,created_at)
+                    VALUES($c,$mu,0,$rc,$rid,$rq,$note,0,$now)
+                    """;
+                cmd.Parameters.AddWithValue("$c", code);
+                cmd.Parameters.AddWithValue("$mu", Math.Max(1, maxUses));
+                cmd.Parameters.AddWithValue("$rc", Math.Max(0, rewardCera));
+                cmd.Parameters.AddWithValue("$rid", Math.Max(0, rewardItemId));
+                cmd.Parameters.AddWithValue("$rq", Math.Max(0, rewardItemQty));
+                cmd.Parameters.AddWithValue("$note", note ?? "");
+                cmd.Parameters.AddWithValue("$now", now);
+                cmd.ExecuteNonQuery();
+                created.Add(code);
+            }
+            tx.Commit();
+        }
+        return created;
+    }
+
+    public void SetInviteDisabled(string code, bool disabled)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE invite_codes SET disabled=$d WHERE code=$c";
+            cmd.Parameters.AddWithValue("$d", disabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$c", code.Trim().ToUpperInvariant());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public bool TryValidateAndConsumeInvite(string code, string account, string ip, out InviteCodeRow? consumed, out string error)
+    {
+        consumed = null;
+        error = "";
+        string norm = code.Trim().ToUpperInvariant();
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            using var sel = conn.CreateCommand();
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT code,max_uses,used_count,reward_cera,reward_item_id,reward_item_qty,note,disabled,created_at FROM invite_codes WHERE code=$c";
+            sel.Parameters.AddWithValue("$c", norm);
+            using var r = sel.ExecuteReader();
+            if (!r.Read()) { error = "邀请码不存在"; return false; }
+            var row = new InviteCodeRow(r.GetString(0), r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5), r.GetString(6), r.GetInt32(7) != 0, r.GetInt64(8));
+            r.Close();
+            if (row.Disabled) { error = "邀请码已禁用"; return false; }
+            if (row.UsedCount >= row.MaxUses) { error = "邀请码使用次数已达上限"; return false; }
+
+            using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = "UPDATE invite_codes SET used_count=used_count+1 WHERE code=$c AND used_count < max_uses";
+            upd.Parameters.AddWithValue("$c", norm);
+            if (upd.ExecuteNonQuery() != 1) { error = "邀请码已被抢先使用"; return false; }
+
+            using var log = conn.CreateCommand();
+            log.Transaction = tx;
+            log.CommandText = "INSERT INTO invite_redemptions(code,account,ip,created_at) VALUES($c,$a,$ip,$now)";
+            log.Parameters.AddWithValue("$c", norm);
+            log.Parameters.AddWithValue("$a", account);
+            log.Parameters.AddWithValue("$ip", ip);
+            log.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            log.ExecuteNonQuery();
+            tx.Commit();
+            consumed = row;
+            return true;
+        }
+    }
+
+    // =========================================================================
+    // CDK & Word Redeem Campaigns (Dual Anti-Dup Isolation)
+    // =========================================================================
+    public List<CdkCampaignRow> ListCampaigns()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT c.id,c.name,c.mode,c.word_code,c.max_per_account,c.max_total,c.expires_at,
+                   c.gold,c.cera,c.token_cera,c.items_json,c.enabled,c.created_at,
+                   (SELECT COUNT(*) FROM cdk_redemptions r WHERE r.campaign_id=c.id)
+            FROM cdk_campaigns c ORDER BY c.id DESC
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<CdkCampaignRow>();
+        while (r.Read())
+        {
+            list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+                r.GetInt32(4), r.GetInt32(5), r.IsDBNull(6) ? null : r.GetInt64(6),
+                checked((uint)r.GetInt64(7)), r.GetInt32(8), r.GetInt32(9), r.GetString(10),
+                r.GetInt32(11) != 0, r.GetInt64(12), r.GetInt32(13)));
+        }
+        return list;
+    }
+
+    public (long CampaignId, List<string> GeneratedCodes) CreateCampaign(
+        string name, string mode, string? wordCode, int generateCount, int maxPerAccount, int maxTotal,
+        long? expiresAt, uint gold, int cera, int tokenCera, string itemsJson)
+    {
+        if (mode is not ("single_cdk" or "word_code")) throw new ArgumentException("mode 必须是 single_cdk 或 word_code");
+        string? normWord = mode == "word_code" ? (wordCode ?? "").Trim().ToUpperInvariant() : null;
+        if (mode == "word_code" && string.IsNullOrWhiteSpace(normWord)) throw new ArgumentException("口令码不能为空");
+
+        var generated = new List<string>();
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO cdk_campaigns(name,mode,word_code,max_per_account,max_total,expires_at,gold,cera,token_cera,items_json,enabled,created_at)
+                VALUES($n,$m,$w,$mpa,$mt,$exp,$g,$c,$tc,$ij,1,$now);
+                SELECT last_insert_rowid();
+                """;
+            ins.Parameters.AddWithValue("$n", name.Trim());
+            ins.Parameters.AddWithValue("$m", mode);
+            ins.Parameters.AddWithValue("$w", (object?)normWord ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$mpa", Math.Max(1, maxPerAccount));
+            ins.Parameters.AddWithValue("$mt", Math.Max(0, maxTotal));
+            ins.Parameters.AddWithValue("$exp", (object?)expiresAt ?? DBNull.Value);
+            ins.Parameters.AddWithValue("$g", (long)gold);
+            ins.Parameters.AddWithValue("$c", Math.Max(0, cera));
+            ins.Parameters.AddWithValue("$tc", Math.Max(0, tokenCera));
+            ins.Parameters.AddWithValue("$ij", string.IsNullOrWhiteSpace(itemsJson) ? "[]" : itemsJson);
+            ins.Parameters.AddWithValue("$now", now);
+            long campId = (long)ins.ExecuteScalar()!;
+
+            if (mode == "single_cdk")
+            {
+                int batch = Math.Clamp(generateCount, 1, 1000);
+                for (int i = 0; i < batch; i++)
+                {
+                    string code = $"DNF95-{Convert.ToHexString(RandomNumberGenerator.GetBytes(2))}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(3))}";
+                    using var c = conn.CreateCommand();
+                    c.Transaction = tx;
+                    c.CommandText = "INSERT INTO cdk_codes(code,campaign_id) VALUES($code,$cid)";
+                    c.Parameters.AddWithValue("$code", code);
+                    c.Parameters.AddWithValue("$cid", campId);
+                    c.ExecuteNonQuery();
+                    generated.Add(code);
+                }
+            }
+            else if (normWord is not null)
+            {
+                generated.Add(normWord);
+            }
+            tx.Commit();
+            return (campId, generated);
+        }
+    }
+
+    public List<CdkCodeRow> ListCampaignCodes(long campaignId)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT code,campaign_id,used_by_account,used_character,used_at FROM cdk_codes WHERE campaign_id=$cid ORDER BY used_at IS NOT NULL, code LIMIT 1000";
+        cmd.Parameters.AddWithValue("$cid", campaignId);
+        using var r = cmd.ExecuteReader();
+        var list = new List<CdkCodeRow>();
+        while (r.Read())
+            list.Add(new(r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? null : r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetInt64(4)));
+        return list;
+    }
+
+    public void ToggleCampaign(long campaignId, bool enabled)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE cdk_campaigns SET enabled=$e WHERE id=$id";
+            cmd.Parameters.AddWithValue("$e", enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$id", campaignId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<CdkRedemptionRow> ListRedemptions(int limit = 200)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT r.id,r.campaign_id,c.name,r.code,r.account,r.character_name,r.delivery_status,r.delivery_detail,r.created_at
+            FROM cdk_redemptions r LEFT JOIN cdk_campaigns c ON c.id=r.campaign_id
+            ORDER BY r.id DESC LIMIT $lim
+            """;
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 1000));
+        using var r = cmd.ExecuteReader();
+        var list = new List<CdkRedemptionRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetInt64(1), r.IsDBNull(2) ? "" : r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7), r.GetInt64(8)));
+        return list;
+    }
+
+    // 原子校验并锁定一次 CDK / 口令码兑换，确保单次防并发双领
+    public bool TryReserveRedemption(string rawCode, string account, string characterName,
+        out CdkCampaignRow? campaign, out long redemptionId, out string error)
+    {
+        campaign = null;
+        redemptionId = 0;
+        error = "";
+        string code = rawCode.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(code)) { error = "兑换码不能为空"; return false; }
+
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+            // 1. Check word_code first
+            long? campId = null;
+            bool isSingleCdk = false;
+            using (var w = conn.CreateCommand())
+            {
+                w.Transaction = tx;
+                w.CommandText = "SELECT id FROM cdk_campaigns WHERE mode='word_code' AND word_code=$c";
+                w.Parameters.AddWithValue("$c", code);
+                if (w.ExecuteScalar() is long wid) campId = wid;
+            }
+            if (campId is null)
+            {
+                using var s = conn.CreateCommand();
+                s.Transaction = tx;
+                s.CommandText = "SELECT campaign_id, used_by_account FROM cdk_codes WHERE code=$c";
+                s.Parameters.AddWithValue("$c", code);
+                using var sr = s.ExecuteReader();
+                if (!sr.Read()) { error = "兑换码或口令码无效"; return false; }
+                if (!sr.IsDBNull(1)) { error = "该 CDK 已被兑换过"; return false; }
+                campId = sr.GetInt64(0);
+                isSingleCdk = true;
+            }
+
+            // 2. Load campaign & check rules
+            using (var c = conn.CreateCommand())
+            {
+                c.Transaction = tx;
+                c.CommandText = "SELECT id,name,mode,word_code,max_per_account,max_total,expires_at,gold,cera,token_cera,items_json,enabled,created_at FROM cdk_campaigns WHERE id=$id";
+                c.Parameters.AddWithValue("$id", campId.Value);
+                using var cr = c.ExecuteReader();
+                if (!cr.Read()) { error = "兑换活动不存在"; return false; }
+                campaign = new(cr.GetInt64(0), cr.GetString(1), cr.GetString(2), cr.IsDBNull(3) ? null : cr.GetString(3),
+                    cr.GetInt32(4), cr.GetInt32(5), cr.IsDBNull(6) ? null : cr.GetInt64(6),
+                    checked((uint)cr.GetInt64(7)), cr.GetInt32(8), cr.GetInt32(9), cr.GetString(10),
+                    cr.GetInt32(11) != 0, cr.GetInt64(12), 0);
+            }
+
+            if (!campaign.Enabled) { error = "该活动已停用"; return false; }
+            if (campaign.ExpiresAt is { } exp && exp < now) { error = "该兑换码已过期"; return false; }
+
+            // Check per-account limit
+            using (var cnt = conn.CreateCommand())
+            {
+                cnt.Transaction = tx;
+                cnt.CommandText = "SELECT COUNT(*) FROM cdk_redemptions WHERE campaign_id=$cid AND account=$a";
+                cnt.Parameters.AddWithValue("$cid", campaign.Id);
+                cnt.Parameters.AddWithValue("$a", account);
+                if ((long)cnt.ExecuteScalar()! >= campaign.MaxPerAccount)
+                { error = $"本账号已达该活动领取上限（{campaign.MaxPerAccount} 次）"; return false; }
+            }
+
+            // Check total limit
+            if (campaign.MaxTotal > 0)
+            {
+                using var tot = conn.CreateCommand();
+                tot.Transaction = tx;
+                tot.CommandText = "SELECT COUNT(*) FROM cdk_redemptions WHERE campaign_id=$cid";
+                tot.Parameters.AddWithValue("$cid", campaign.Id);
+                if ((long)tot.ExecuteScalar()! >= campaign.MaxTotal)
+                { error = "该口令码全服名额已领完"; return false; }
+            }
+
+            if (isSingleCdk)
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE cdk_codes SET used_by_account=$a, used_character=$ch, used_at=$now WHERE code=$c AND used_by_account IS NULL";
+                upd.Parameters.AddWithValue("$a", account);
+                upd.Parameters.AddWithValue("$ch", characterName);
+                upd.Parameters.AddWithValue("$now", now);
+                upd.Parameters.AddWithValue("$c", code);
+                if (upd.ExecuteNonQuery() != 1) { error = "CDK 已被他人抢先兑换"; return false; }
+            }
+
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO cdk_redemptions(campaign_id,code,account,character_name,delivery_status,delivery_detail,created_at)
+                VALUES($cid,$code,$a,$ch,'pending','',$now);
+                SELECT last_insert_rowid();
+                """;
+            ins.Parameters.AddWithValue("$cid", campaign.Id);
+            ins.Parameters.AddWithValue("$code", code);
+            ins.Parameters.AddWithValue("$a", account);
+            ins.Parameters.AddWithValue("$ch", characterName);
+            ins.Parameters.AddWithValue("$now", now);
+            redemptionId = (long)ins.ExecuteScalar()!;
+            tx.Commit();
+            return true;
+        }
+    }
+
+    public void UpdateRedemptionStatus(long redemptionId, string status, string detail)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE cdk_redemptions SET delivery_status=$s, delivery_detail=$d WHERE id=$id";
+            cmd.Parameters.AddWithValue("$s", status);
+            cmd.Parameters.AddWithValue("$d", detail);
+            cmd.Parameters.AddWithValue("$id", redemptionId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // =========================================================================
+    // Bans (Account / IP / Machine)
+    // =========================================================================
+    public List<BanRow> ListBans(bool activeOnly = false)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        cmd.CommandText = activeOnly
+            ? "SELECT id,target_type,target_value,reason,expires_at,created_by,created_at,revoked_at FROM player_bans WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $now) ORDER BY id DESC"
+            : "SELECT id,target_type,target_value,reason,expires_at,created_by,created_at,revoked_at FROM player_bans ORDER BY id DESC LIMIT 300";
+        cmd.Parameters.AddWithValue("$now", now);
+        using var r = cmd.ExecuteReader();
+        var list = new List<BanRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetInt64(4), r.GetString(5), r.GetInt64(6), r.IsDBNull(7) ? null : r.GetInt64(7)));
+        return list;
+    }
+
+    public string? FindActiveBanReason(string targetType, string targetValue)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT reason FROM player_bans WHERE target_type=$t AND target_value=$v AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $now) ORDER BY id DESC LIMIT 1";
+        cmd.Parameters.AddWithValue("$t", targetType);
+        cmd.Parameters.AddWithValue("$v", targetValue);
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        return cmd.ExecuteScalar() as string;
+    }
+
+    public long AddBan(string targetType, string targetValue, string reason, long? expiresAt, string createdBy)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO player_bans(target_type,target_value,reason,expires_at,created_by,created_at) VALUES($t,$v,$r,$e,$cb,$now); SELECT last_insert_rowid();";
+            cmd.Parameters.AddWithValue("$t", targetType);
+            cmd.Parameters.AddWithValue("$v", targetValue.Trim());
+            cmd.Parameters.AddWithValue("$r", reason ?? "");
+            cmd.Parameters.AddWithValue("$e", (object?)expiresAt ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cb", createdBy);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public void RevokeBan(long id)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE player_bans SET revoked_at=$now WHERE id=$id";
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // =========================================================================
+    // Account-Shared Privilege Card
+    // =========================================================================
+    public List<PrivilegeAccountRow> ListPrivilegeAccounts()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT account,granted_at,expires_at,note FROM privilege_card_accounts ORDER BY granted_at DESC";
+        using var r = cmd.ExecuteReader();
+        var list = new List<PrivilegeAccountRow>();
+        while (r.Read())
+            list.Add(new(r.GetString(0), r.GetInt64(1), r.IsDBNull(2) ? null : r.GetInt64(2), r.GetString(3)));
+        return list;
+    }
+
+    public void GrantPrivilegeCard(string account, int? days, string note)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long? exp = days is > 0 ? now + days.Value * 86400L : null;
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO privilege_card_accounts(account,granted_at,expires_at,note) VALUES($a,$now,$exp,$note)
+                ON CONFLICT(account) DO UPDATE SET granted_at=excluded.granted_at, expires_at=excluded.expires_at, note=excluded.note
+                """;
+            cmd.Parameters.AddWithValue("$a", account.Trim());
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.Parameters.AddWithValue("$exp", (object?)exp ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$note", note ?? "");
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RevokePrivilegeCard(string account)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM privilege_card_accounts WHERE account=$a";
+            cmd.Parameters.AddWithValue("$a", account.Trim());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public bool HasActivePrivilegeCard(string account)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT expires_at FROM privilege_card_accounts WHERE account=$a";
+        cmd.Parameters.AddWithValue("$a", account);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return false;
+        return r.IsDBNull(0) || r.GetInt64(0) > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    }
+
+    public static int CurrentServiceDayUtc8()
+    {
+        var bj = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).AddHours(-6);
+        return int.Parse(bj.ToString("yyyyMMdd"));
+    }
+
+    public bool HasClaimedPrivilegeToday(string account)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM privilege_daily_claims WHERE account=$a AND service_day=$d";
+        cmd.Parameters.AddWithValue("$a", account);
+        cmd.Parameters.AddWithValue("$d", CurrentServiceDayUtc8());
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    public bool TryReservePrivilegeDailyClaim(string account, string characterName, uint gold, int cera, string itemsJson)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO privilege_daily_claims(account,service_day,character_name,gold,cera,items_json,claimed_at)
+                VALUES($a,$d,$ch,$g,$c,$ij,$now)
+                """;
+            cmd.Parameters.AddWithValue("$a", account);
+            cmd.Parameters.AddWithValue("$d", CurrentServiceDayUtc8());
+            cmd.Parameters.AddWithValue("$ch", characterName);
+            cmd.Parameters.AddWithValue("$g", (long)gold);
+            cmd.Parameters.AddWithValue("$c", cera);
+            cmd.Parameters.AddWithValue("$ij", itemsJson);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return cmd.ExecuteNonQuery() == 1;
+        }
+    }
+
+    // =========================================================================
+    // Abyss Ranking Totals & Cursor
+    // =========================================================================
+    public long GetAbyssCursor()
+    {
+        using var conn = Open();
+        string? raw = GetKvRaw(conn, "abyss_last_seq");
+        return long.TryParse(raw, out long seq) ? seq : 0;
+    }
+
+    public void RecordAbyssBatch(long maxSequence, IEnumerable<(string Week, int CharId, string CharName, string Account, int Cera, string ItemName)> items)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            foreach (var it in items)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO abyss_ranking_totals(week_key,character_id,character_name,account,epics,cera_rewarded,last_item_name,updated_at)
+                    VALUES($w,$cid,$cn,$a,1,$cera,$item,$now)
+                    ON CONFLICT(week_key,character_id) DO UPDATE SET
+                        character_name=excluded.character_name,
+                        epics=epics+1,
+                        cera_rewarded=cera_rewarded+excluded.cera_rewarded,
+                        last_item_name=excluded.last_item_name,
+                        updated_at=excluded.updated_at
+                    """;
+                cmd.Parameters.AddWithValue("$w", it.Week);
+                cmd.Parameters.AddWithValue("$cid", it.CharId);
+                cmd.Parameters.AddWithValue("$cn", it.CharName);
+                cmd.Parameters.AddWithValue("$a", it.Account);
+                cmd.Parameters.AddWithValue("$cera", it.Cera);
+                cmd.Parameters.AddWithValue("$item", it.ItemName);
+                cmd.Parameters.AddWithValue("$now", now);
+                cmd.ExecuteNonQuery();
+            }
+            SetKvRaw(conn, "abyss_last_seq", maxSequence.ToString());
+            tx.Commit();
+        }
+    }
+
+    public List<AbyssRankingRow> QueryAbyssRanking(string? weekKey, int limit = 50)
+    {
+        using var conn = Open();
+        string wk = string.IsNullOrWhiteSpace(weekKey) ? CurrentIsoWeekUtc8() : weekKey.Trim();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT week_key,character_id,character_name,account,epics,cera_rewarded,last_item_name,updated_at
+            FROM abyss_ranking_totals WHERE week_key=$w
+            ORDER BY epics DESC, updated_at ASC LIMIT $lim
+            """;
+        cmd.Parameters.AddWithValue("$w", wk);
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 200));
+        using var r = cmd.ExecuteReader();
+        var list = new List<AbyssRankingRow>();
+        int rank = 0;
+        while (r.Read())
+            list.Add(new(++rank, r.GetString(0), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetInt32(5), r.GetString(6), r.GetInt64(7)));
+        return list;
+    }
+
+    public List<string> ListAbyssWeeks()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT DISTINCT week_key FROM abyss_ranking_totals ORDER BY week_key DESC LIMIT 20";
+        using var r = cmd.ExecuteReader();
+        var list = new List<string>();
+        while (r.Read()) list.Add(r.GetString(0));
+        string cur = CurrentIsoWeekUtc8();
+        if (!list.Contains(cur)) list.Insert(0, cur);
+        return list;
+    }
+
+    public static string CurrentIsoWeekUtc8()
+    {
+        var bj = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
+        return $"{System.Globalization.ISOWeek.GetYear(bj.DateTime)}-W{System.Globalization.ISOWeek.GetWeekOfYear(bj.DateTime):00}";
+    }
+
+    // =========================================================================
+    // Audit Log
+    // =========================================================================
+    public void AppendAudit(string op, string action, string target, string detail, bool ok)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO ops_audit_log(utc,operator,action,target,detail,ok) VALUES($u,$o,$a,$t,$d,$ok)";
+            cmd.Parameters.AddWithValue("$u", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.Parameters.AddWithValue("$o", op);
+            cmd.Parameters.AddWithValue("$a", action);
+            cmd.Parameters.AddWithValue("$t", target);
+            cmd.Parameters.AddWithValue("$d", detail.Length > 500 ? detail[..500] : detail);
+            cmd.Parameters.AddWithValue("$ok", ok ? 1 : 0);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<AuditLogRow> ListAudit(int limit = 200)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id,utc,operator,action,target,detail,ok FROM ops_audit_log ORDER BY id DESC LIMIT $lim";
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 1000));
+        using var r = cmd.ExecuteReader();
+        var list = new List<AuditLogRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt32(6) != 0));
+        return list;
+    }
+}
