@@ -8,4 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>DNF95Launcher</AssemblyName>
   </PropertyGroup>
+  <ItemGroup Condition="'$(DefaultControlCenterUrl)' != ''">
+    <AssemblyMetadata Include="DefaultControlCenterUrl" Value="$(DefaultControlCenterUrl)" />
+  </ItemGroup>
 </Project>

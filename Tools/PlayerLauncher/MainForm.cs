@@ -54,12 +54,15 @@ public sealed class MainForm : Form
     private readonly Button btnLaunch = new();
     private readonly Button btnUpdate = new();
 
+    private readonly ToolTip tips = new();
+
     public MainForm()
     {
         cfg = LauncherConfig.Load();
         Text = "DNF 95 融合服 — 官方玩家登录器";
-        Size = new Size(920, 620);
-        MinimumSize = new Size(880, 580);
+        AutoScaleMode = AutoScaleMode.Font;
+        Size = new Size(980, 650);
+        MinimumSize = new Size(940, 610);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(16, 20, 27);
         ForeColor = Color.FromArgb(230, 237, 243);
@@ -78,21 +81,23 @@ public sealed class MainForm : Form
         // Top Header
         var header = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = bgPanel, Padding = new Padding(16, 10, 16, 10) };
         lblServerTitle.Text = "轮回 95 融合服";
-        lblServerTitle.Font = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold);
+        lblServerTitle.Font = new Font("Microsoft YaHei UI", 14.5f, FontStyle.Bold);
         lblServerTitle.AutoSize = true;
-        lblServerTitle.Location = new Point(16, 14);
+        lblServerTitle.Location = new Point(16, 15);
 
         lblServerStatus.Text = "正在连接服务器…";
         lblServerStatus.ForeColor = Color.FromArgb(250, 204, 21);
-        lblServerStatus.AutoSize = true;
-        lblServerStatus.Location = new Point(220, 22);
+        lblServerStatus.AutoSize = false;
+        lblServerStatus.AutoEllipsis = true;
+        lblServerStatus.Location = new Point(210, 22);
+        lblServerStatus.Size = new Size(275, 24);
 
-        var lblUrl = new Label { Text = "管理中心:", AutoSize = true, Location = new Point(470, 22), ForeColor = Color.FromArgb(148, 163, 184) };
-        txtApiUrl.Location = new Point(540, 18);
-        txtApiUrl.Width = 240;
+        var lblUrl = new Label { Text = "管理中心:", AutoSize = true, Location = new Point(500, 22), ForeColor = Color.FromArgb(148, 163, 184) };
+        txtApiUrl.Location = new Point(575, 18);
+        txtApiUrl.Width = 265;
         StyleInput(txtApiUrl);
 
-        var btnPing = MakeBtn("刷新状态", 790, 16, 95, 29, Color.FromArgb(51, 65, 85));
+        var btnPing = MakeBtn("刷新状态", 850, 16, 98, 29, Color.FromArgb(51, 65, 85));
         btnPing.Click += async (_, _) =>
         {
             cfg.ControlCenterUrl = txtApiUrl.Text.Trim();
@@ -108,91 +113,91 @@ public sealed class MainForm : Form
         body.BringToFront();
 
         // LEFT: Auth + Welfare
-        var leftCol = new Panel { Location = new Point(14, 10), Size = new Size(360, 420), BackColor = bgPanel };
+        var leftCol = new Panel { Location = new Point(14, 10), Size = new Size(390, 450), BackColor = bgPanel };
         body.Controls.Add(leftCol);
 
-        var tabs = new TabControl { Location = new Point(10, 10), Size = new Size(340, 200) };
+        var tabs = new TabControl { Location = new Point(10, 10), Size = new Size(370, 215) };
         var tabLogin = new TabPage("账号登录") { BackColor = bgPanel, ForeColor = ForeColor, Padding = new Padding(10) };
         var tabReg = new TabPage("注册账号") { BackColor = bgPanel, ForeColor = ForeColor, Padding = new Padding(10) };
         tabs.TabPages.AddRange([tabLogin, tabReg]);
         leftCol.Controls.Add(tabs);
 
         // Login Tab
-        tabLogin.Controls.Add(new Label { Text = "游戏账号", Location = new Point(12, 16), AutoSize = true });
-        txtAccount.Location = new Point(88, 12); txtAccount.Width = 220; StyleInput(txtAccount);
+        tabLogin.Controls.Add(new Label { Text = "游戏账号", Location = new Point(12, 18), AutoSize = true });
+        txtAccount.Location = new Point(92, 14); txtAccount.Width = 248; StyleInput(txtAccount);
         tabLogin.Controls.Add(txtAccount);
 
-        tabLogin.Controls.Add(new Label { Text = "登录密码", Location = new Point(12, 54), AutoSize = true });
-        txtPassword.Location = new Point(88, 50); txtPassword.Width = 220; txtPassword.UseSystemPasswordChar = true; StyleInput(txtPassword);
+        tabLogin.Controls.Add(new Label { Text = "登录密码", Location = new Point(12, 56), AutoSize = true });
+        txtPassword.Location = new Point(92, 52); txtPassword.Width = 248; txtPassword.UseSystemPasswordChar = true; StyleInput(txtPassword);
         tabLogin.Controls.Add(txtPassword);
 
-        chkRemember.Text = "记住账号"; chkRemember.Location = new Point(88, 86); chkRemember.AutoSize = true;
+        chkRemember.Text = "记住账号"; chkRemember.Location = new Point(92, 90); chkRemember.AutoSize = true;
         tabLogin.Controls.Add(chkRemember);
 
-        var btnLoginOnly = MakeBtn("验证账号（同步福利/角色）", 88, 118, 220, 32, Color.FromArgb(37, 99, 235));
+        var btnLoginOnly = MakeBtn("验证账号（同步福利/角色）", 92, 124, 248, 34, Color.FromArgb(37, 99, 235));
         btnLoginOnly.Click += async (_, _) => await PerformLoginAsync(launchAfter: false);
         tabLogin.Controls.Add(btnLoginOnly);
 
         // Register Tab
-        tabReg.Controls.Add(new Label { Text = "新账号", Location = new Point(12, 12), AutoSize = true });
-        txtRegAcc.Location = new Point(82, 8); txtRegAcc.Width = 228; StyleInput(txtRegAcc);
+        tabReg.Controls.Add(new Label { Text = "新账号", Location = new Point(12, 14), AutoSize = true });
+        txtRegAcc.Location = new Point(84, 10); txtRegAcc.Width = 256; StyleInput(txtRegAcc);
         tabReg.Controls.Add(txtRegAcc);
 
-        tabReg.Controls.Add(new Label { Text = "密码", Location = new Point(12, 42), AutoSize = true });
-        txtRegPwd.Location = new Point(82, 38); txtRegPwd.Width = 108; txtRegPwd.UseSystemPasswordChar = true; StyleInput(txtRegPwd);
-        txtRegPwd2.Location = new Point(198, 38); txtRegPwd2.Width = 112; txtRegPwd2.UseSystemPasswordChar = true; txtRegPwd2.PlaceholderText = "确认密码"; StyleInput(txtRegPwd2);
+        tabReg.Controls.Add(new Label { Text = "密码", Location = new Point(12, 48), AutoSize = true });
+        txtRegPwd.Location = new Point(84, 44); txtRegPwd.Width = 122; txtRegPwd.UseSystemPasswordChar = true; StyleInput(txtRegPwd);
+        txtRegPwd2.Location = new Point(214, 44); txtRegPwd2.Width = 126; txtRegPwd2.UseSystemPasswordChar = true; txtRegPwd2.PlaceholderText = "确认密码"; StyleInput(txtRegPwd2);
         tabReg.Controls.AddRange([txtRegPwd, txtRegPwd2]);
 
-        tabReg.Controls.Add(new Label { Text = "邀请码", Location = new Point(12, 74), AutoSize = true });
-        txtRegInvite.Location = new Point(82, 70); txtRegInvite.Width = 228; txtRegInvite.PlaceholderText = "开放注册时可留空"; StyleInput(txtRegInvite);
+        tabReg.Controls.Add(new Label { Text = "邀请码", Location = new Point(12, 84), AutoSize = true });
+        txtRegInvite.Location = new Point(84, 80); txtRegInvite.Width = 256; txtRegInvite.PlaceholderText = "开放注册时可留空"; StyleInput(txtRegInvite);
         tabReg.Controls.Add(txtRegInvite);
 
-        var btnDoReg = MakeBtn("立即注册（送1000点券新手礼）", 82, 108, 228, 34, Color.FromArgb(22, 163, 74));
+        var btnDoReg = MakeBtn("立即注册（送1000点券）", 84, 120, 256, 36, Color.FromArgb(22, 163, 74));
         btnDoReg.Click += async (_, _) => await PerformRegisterAsync(tabs);
         tabReg.Controls.Add(btnDoReg);
 
         // Welfare Panel (CDK / Privilege / Register Bonus / Abyss)
-        var grpWel = new GroupBox { Text = "玩家福利 · CDK / 口令码 / 特权 / 榜单", Location = new Point(10, 218), Size = new Size(340, 192), ForeColor = Color.FromArgb(147, 197, 253) };
+        var grpWel = new GroupBox { Text = "玩家福利 · CDK / 口令码 / 特权 / 榜单", Location = new Point(10, 234), Size = new Size(370, 206), ForeColor = Color.FromArgb(147, 197, 253) };
         leftCol.Controls.Add(grpWel);
 
-        grpWel.Controls.Add(new Label { Text = "领取角色", Location = new Point(10, 28), AutoSize = true, ForeColor = ForeColor });
-        cboCharacter.Location = new Point(78, 24); cboCharacter.Width = 246; cboCharacter.DropDownStyle = ComboBoxStyle.DropDownList;
+        grpWel.Controls.Add(new Label { Text = "领取角色", Location = new Point(10, 30), AutoSize = true, ForeColor = ForeColor });
+        cboCharacter.Location = new Point(84, 26); cboCharacter.Width = 270; cboCharacter.DropDownStyle = ComboBoxStyle.DropDownList; StyleCombo(cboCharacter);
         grpWel.Controls.Add(cboCharacter);
 
-        txtCdkCode.Location = new Point(10, 58); txtCdkCode.Width = 210; txtCdkCode.PlaceholderText = "输入 CDK 或全服口令码"; StyleInput(txtCdkCode);
-        btnRedeemCdk.Text = "兑换"; btnRedeemCdk.Location = new Point(226, 56); btnRedeemCdk.Size = new Size(98, 28); StyleBtn(btnRedeemCdk, Color.FromArgb(217, 119, 6));
+        txtCdkCode.Location = new Point(10, 64); txtCdkCode.Width = 236; txtCdkCode.PlaceholderText = "输入 CDK 或全服口令码"; StyleInput(txtCdkCode);
+        btnRedeemCdk.Text = "兑换"; btnRedeemCdk.Location = new Point(254, 62); btnRedeemCdk.Size = new Size(100, 30); StyleBtn(btnRedeemCdk, Color.FromArgb(217, 119, 6));
         btnRedeemCdk.Click += async (_, _) => await RedeemCdkAsync();
         grpWel.Controls.AddRange([txtCdkCode, btnRedeemCdk]);
 
-        btnClaimPriv.Text = "领特权每日福利"; btnClaimPriv.Location = new Point(10, 94); btnClaimPriv.Size = new Size(152, 30); StyleBtn(btnClaimPriv, Color.FromArgb(147, 51, 234));
+        btnClaimPriv.Text = "领特权每日福利"; btnClaimPriv.Location = new Point(10, 102); btnClaimPriv.Size = new Size(168, 32); StyleBtn(btnClaimPriv, Color.FromArgb(147, 51, 234));
         btnClaimPriv.Click += async (_, _) => await ClaimEndpointAsync("/api/public/privilege/claim");
 
-        btnClaimRegBonus.Text = "领注册1000点券"; btnClaimRegBonus.Location = new Point(170, 94); btnClaimRegBonus.Size = new Size(154, 30); StyleBtn(btnClaimRegBonus, Color.FromArgb(22, 163, 74));
+        btnClaimRegBonus.Text = "领注册1000点券"; btnClaimRegBonus.Location = new Point(186, 102); btnClaimRegBonus.Size = new Size(168, 32); StyleBtn(btnClaimRegBonus, Color.FromArgb(22, 163, 74));
         btnClaimRegBonus.Click += async (_, _) => await ClaimEndpointAsync("/api/public/register-bonus/claim");
 
-        btnAbyssRank.Text = "查看本周深渊史诗排行榜"; btnAbyssRank.Location = new Point(10, 130); btnAbyssRank.Size = new Size(314, 28); StyleBtn(btnAbyssRank, Color.FromArgb(51, 65, 85));
+        btnAbyssRank.Text = "查看本周深渊史诗排行榜"; btnAbyssRank.Location = new Point(10, 142); btnAbyssRank.Size = new Size(344, 30); StyleBtn(btnAbyssRank, Color.FromArgb(51, 65, 85));
         btnAbyssRank.Click += async (_, _) => await ShowAbyssRankingAsync();
 
-        lblWelfareStatus.Location = new Point(10, 164); lblWelfareStatus.Size = new Size(316, 22); lblWelfareStatus.ForeColor = Color.FromArgb(148, 163, 184);
+        lblWelfareStatus.Location = new Point(10, 178); lblWelfareStatus.Size = new Size(346, 22); lblWelfareStatus.ForeColor = Color.FromArgb(148, 163, 184);
         lblWelfareStatus.Text = "请先登录账号加载角色列表";
         grpWel.Controls.AddRange([btnClaimPriv, btnClaimRegBonus, btnAbyssRank, lblWelfareStatus]);
 
         // RIGHT: Announcements + Client Settings
-        var rightCol = new Panel { Location = new Point(386, 10), Size = new Size(494, 420), BackColor = bgPanel };
+        var rightCol = new Panel { Location = new Point(416, 10), Size = new Size(528, 450), BackColor = bgPanel };
         body.Controls.Add(rightCol);
 
         rightCol.Controls.Add(new Label { Text = "服务器最新公告", Location = new Point(12, 10), AutoSize = true, Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold) });
-        rtbNotices.Location = new Point(12, 36); rtbNotices.Size = new Size(470, 165);
+        rtbNotices.Location = new Point(12, 36); rtbNotices.Size = new Size(504, 180);
         rtbNotices.ReadOnly = true; rtbNotices.BorderStyle = BorderStyle.FixedSingle;
         rtbNotices.BackColor = Color.FromArgb(11, 15, 20); rtbNotices.ForeColor = ForeColor;
         rightCol.Controls.Add(rtbNotices);
 
-        var grpCfg = new GroupBox { Text = "95JP 客户端显示与内置插件配置（启动前自动同步 INI）", Location = new Point(12, 210), Size = new Size(470, 198), ForeColor = Color.FromArgb(147, 197, 253) };
+        var grpCfg = new GroupBox { Text = "95JP 客户端显示与内置插件配置（启动前自动同步 INI）", Location = new Point(12, 226), Size = new Size(504, 214), ForeColor = Color.FromArgb(147, 197, 253) };
         rightCol.Controls.Add(grpCfg);
 
-        grpCfg.Controls.Add(new Label { Text = "客户端目录", Location = new Point(10, 28), AutoSize = true, ForeColor = ForeColor });
-        txtClientDir.Location = new Point(88, 24); txtClientDir.Width = 290; StyleInput(txtClientDir);
-        var btnBrowse = MakeBtn("选择…", 384, 23, 74, 27, Color.FromArgb(51, 65, 85));
+        grpCfg.Controls.Add(new Label { Text = "客户端目录", Location = new Point(10, 30), AutoSize = true, ForeColor = ForeColor });
+        txtClientDir.Location = new Point(92, 26); txtClientDir.Width = 316; StyleInput(txtClientDir);
+        var btnBrowse = MakeBtn("选择…", 416, 25, 76, 28, Color.FromArgb(51, 65, 85));
         btnBrowse.Click += (_, _) =>
         {
             using var dlg = new FolderBrowserDialog { Description = "选择包含 ARAD.exe 的 95JP 客户端根目录" };
@@ -200,37 +205,37 @@ public sealed class MainForm : Form
         };
         grpCfg.Controls.AddRange([txtClientDir, btnBrowse]);
 
-        grpCfg.Controls.Add(new Label { Text = "显示比例", Location = new Point(10, 66), AutoSize = true, ForeColor = ForeColor });
-        rbNative.Text = "经典原生 4:3 (native)"; rbNative.Location = new Point(88, 64); rbNative.AutoSize = true; rbNative.ForeColor = ForeColor;
-        rbWide.Text = "真宽屏 16:9 (wide)"; rbWide.Location = new Point(260, 64); rbWide.AutoSize = true; rbWide.ForeColor = ForeColor;
+        grpCfg.Controls.Add(new Label { Text = "显示比例", Location = new Point(10, 70), AutoSize = true, ForeColor = ForeColor });
+        rbNative.Text = "经典原生 4:3 (native)"; rbNative.Location = new Point(92, 68); rbNative.AutoSize = true; rbNative.ForeColor = ForeColor;
+        rbWide.Text = "真宽屏 16:9 (wide)"; rbWide.Location = new Point(280, 68); rbWide.AutoSize = true; rbWide.ForeColor = ForeColor;
         grpCfg.Controls.AddRange([rbNative, rbWide]);
 
-        grpCfg.Controls.Add(new Label { Text = "男鬼剑模型", Location = new Point(10, 100), AutoSize = true, ForeColor = ForeColor });
-        cboSwordman.Location = new Point(88, 96); cboSwordman.Width = 120; cboSwordman.DropDownStyle = ComboBoxStyle.DropDownList;
+        grpCfg.Controls.Add(new Label { Text = "男鬼剑模型", Location = new Point(10, 108), AutoSize = true, ForeColor = ForeColor });
+        cboSwordman.Location = new Point(92, 104); cboSwordman.Width = 140; cboSwordman.DropDownStyle = ComboBoxStyle.DropDownList; StyleCombo(cboSwordman);
         cboSwordman.Items.AddRange(["original (原版)", "new (新模型)"]);
 
-        grpCfg.Controls.Add(new Label { Text = "女格斗模型", Location = new Point(230, 100), AutoSize = true, ForeColor = ForeColor });
-        cboFighter.Location = new Point(310, 96); cboFighter.Width = 148; cboFighter.DropDownStyle = ComboBoxStyle.DropDownList;
+        grpCfg.Controls.Add(new Label { Text = "女格斗模型", Location = new Point(252, 108), AutoSize = true, ForeColor = ForeColor });
+        cboFighter.Location = new Point(336, 104); cboFighter.Width = 156; cboFighter.DropDownStyle = ComboBoxStyle.DropDownList; StyleCombo(cboFighter);
         cboFighter.Items.AddRange(["original (原版)", "new (新模型)"]);
         grpCfg.Controls.AddRange([cboSwordman, cboFighter]);
 
-        chkDisplayCompat.Text = "DisplayCompat(宽屏/模型)"; chkDisplayCompat.Location = new Point(12, 134); chkDisplayCompat.AutoSize = true; chkDisplayCompat.ForeColor = ForeColor;
-        chkMulti.Text = "MultiInstance(多开)"; chkMulti.Location = new Point(215, 134); chkMulti.AutoSize = true; chkMulti.ForeColor = ForeColor;
-        chkGameNative.Text = "GameNative(95内置助手)"; chkGameNative.Location = new Point(12, 164); chkGameNative.AutoSize = true; chkGameNative.ForeColor = ForeColor;
-        chkAutoFire.Text = "AutoFire(原生连发)"; chkAutoFire.Location = new Point(215, 164); chkAutoFire.AutoSize = true; chkAutoFire.ForeColor = ForeColor;
+        chkDisplayCompat.Text = "DisplayCompat(宽屏/模型)"; chkDisplayCompat.Location = new Point(12, 146); chkDisplayCompat.AutoSize = true; chkDisplayCompat.ForeColor = ForeColor;
+        chkMulti.Text = "MultiInstance(多开)"; chkMulti.Location = new Point(252, 146); chkMulti.AutoSize = true; chkMulti.ForeColor = ForeColor;
+        chkGameNative.Text = "GameNative(95内置助手)"; chkGameNative.Location = new Point(12, 178); chkGameNative.AutoSize = true; chkGameNative.ForeColor = ForeColor;
+        chkAutoFire.Text = "AutoFire(原生连发)"; chkAutoFire.Location = new Point(252, 178); chkAutoFire.AutoSize = true; chkAutoFire.ForeColor = ForeColor;
         grpCfg.Controls.AddRange([chkDisplayCompat, chkMulti, chkGameNative, chkAutoFire]);
 
         // BOTTOM BAR: 6-Way Updater + Launch Button
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 82, BackColor = bgPanel, Padding = new Padding(16, 10, 16, 10) };
         lblProgress.Text = "就绪（支持 6 路并发增量更新 Script.pvf 与 NPK 补丁）";
-        lblProgress.Location = new Point(16, 12); lblProgress.Size = new Size(560, 20); lblProgress.ForeColor = Color.FromArgb(148, 163, 184);
-        prgUpdate.Location = new Point(16, 38); prgUpdate.Size = new Size(560, 26);
+        lblProgress.Location = new Point(16, 12); lblProgress.Size = new Size(610, 20); lblProgress.ForeColor = Color.FromArgb(148, 163, 184);
+        prgUpdate.Location = new Point(16, 38); prgUpdate.Size = new Size(610, 26);
 
-        btnUpdate.Text = "6路检查更新"; btnUpdate.Location = new Point(592, 18); btnUpdate.Size = new Size(120, 46);
+        btnUpdate.Text = "6路检查更新"; btnUpdate.Location = new Point(642, 18); btnUpdate.Size = new Size(132, 46);
         StyleBtn(btnUpdate, Color.FromArgb(51, 65, 85));
         btnUpdate.Click += async (_, _) => await RunPatchUpdateAsync();
 
-        btnLaunch.Text = "启动游戏"; btnLaunch.Location = new Point(724, 18); btnLaunch.Size = new Size(160, 46);
+        btnLaunch.Text = "启动游戏"; btnLaunch.Location = new Point(786, 18); btnLaunch.Size = new Size(162, 46);
         btnLaunch.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
         StyleBtn(btnLaunch, Color.FromArgb(37, 99, 235));
         btnLaunch.Click += async (_, _) => await LaunchGameFlowAsync();
@@ -245,6 +250,13 @@ public sealed class MainForm : Form
         tb.BackColor = Color.FromArgb(11, 15, 20);
         tb.ForeColor = ForeColor;
         tb.BorderStyle = BorderStyle.FixedSingle;
+    }
+
+    private void StyleCombo(ComboBox cb)
+    {
+        cb.BackColor = Color.FromArgb(11, 15, 20);
+        cb.ForeColor = ForeColor;
+        cb.FlatStyle = FlatStyle.Flat;
     }
 
     private static Button MakeBtn(string text, int x, int y, int w, int h, Color bg)
@@ -324,8 +336,10 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            lblServerStatus.Text = "● 无法连接管理中心: " + ex.Message;
+            lblServerStatus.Text = "● 无法连接管理中心（请检查右侧地址）";
             lblServerStatus.ForeColor = Color.FromArgb(248, 113, 113);
+            tips.SetToolTip(lblServerStatus, ex.Message);
+            lblProgress.Text = "连接管理中心失败: " + ex.Message;
         }
     }
 

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -5,7 +6,13 @@ namespace PlayerLauncher;
 
 public sealed class LauncherConfig
 {
-    public string ControlCenterUrl { get; set; } = "http://127.0.0.1:28080";
+    public static string BuiltInControlCenterUrl { get; } =
+        typeof(LauncherConfig).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "DefaultControlCenterUrl")?.Value
+        ?? "http://127.0.0.1:28080";
+
+    public string ControlCenterUrl { get; set; } = BuiltInControlCenterUrl;
     public string ClientDirectory { get; set; } = "";
     public string LastAccount { get; set; } = "";
     public bool RememberAccount { get; set; } = true;
@@ -26,7 +33,10 @@ public sealed class LauncherConfig
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    public static string ConfigPath => Path.Combine(AppContext.BaseDirectory, "launcher.json");
+    public static string ExeDirectory =>
+        Path.GetDirectoryName(Environment.ProcessPath) is { Length: > 0 } dir ? dir : AppContext.BaseDirectory;
+
+    public static string ConfigPath => Path.Combine(ExeDirectory, "launcher.json");
 
     public static LauncherConfig Load()
     {
@@ -40,8 +50,10 @@ public sealed class LauncherConfig
         {
             cfg = new();
         }
-        if (string.IsNullOrWhiteSpace(cfg.ClientDirectory) && File.Exists(Path.Combine(AppContext.BaseDirectory, "ARAD.exe")))
-            cfg.ClientDirectory = AppContext.BaseDirectory;
+        if (string.IsNullOrWhiteSpace(cfg.ControlCenterUrl))
+            cfg.ControlCenterUrl = BuiltInControlCenterUrl;
+        if (string.IsNullOrWhiteSpace(cfg.ClientDirectory) && File.Exists(Path.Combine(ExeDirectory, "ARAD.exe")))
+            cfg.ClientDirectory = ExeDirectory;
         return cfg;
     }
 
