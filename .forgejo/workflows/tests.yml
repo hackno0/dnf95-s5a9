@@ -1,0 +1,98 @@
+name: 无 PVF 检查
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  no-pvf-debug:
+    name: no-pvf (Debug)
+    # small 的五分钟不足以稳定容纳构建、完整核心自测及收尾；medium 上限十分钟。
+    runs-on: codeberg-medium
+    timeout-minutes: 8
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0-noble
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      CONFIGURATION: Debug
+    steps:
+      - name: 检出 PR 提交
+        env:
+          REPOSITORY_URL: ${{ forgejo.event.pull_request.head.repo.clone_url }}
+          PR_COMMIT: ${{ forgejo.event.pull_request.head.sha }}
+        run: |
+          git init .
+          git remote add origin "$REPOSITORY_URL"
+          git fetch --depth=1 origin "$PR_COMMIT"
+          git checkout --detach "$PR_COMMIT"
+
+      # 检查不依赖PowerShell或PVF；每个配置独立限时，直接DLL入口避免重复SDK项目解析。
+      - name: Debug 无资源构建
+        run: |
+          dotnet build ServerS5A9.sln -c "$CONFIGURATION" --nologo --artifacts-path build/check -m:1 -nr:false
+      - name: Debug 分层规则检查
+        run: dotnet "build/check/bin/ArchitectureCheck/${CONFIGURATION,,}/ArchitectureCheck.dll"
+      - name: Debug PvfLib 合成检查
+        run: dotnet "build/check/bin/PvfLib.Tests/${CONFIGURATION,,}/PvfLib.Tests.dll"
+      - name: Debug 完整核心自测
+        run: dotnet "build/check/bin/DfoServer/${CONFIGURATION,,}/DfoServer.dll" --selftest-core
+      - name: Debug 命令 TCP 检查
+        run: dotnet "build/check/bin/DfoServer/${CONFIGURATION,,}/DfoServer.dll" --selftest-tcp commands
+
+  no-pvf-release:
+    name: no-pvf (Release)
+    # 与 Debug 使用同一资源档位和预算，保留独立调度及完整检查。
+    runs-on: codeberg-medium
+    timeout-minutes: 8
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0-noble
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      CONFIGURATION: Release
+    steps:
+      - name: 检出 PR 提交
+        env:
+          REPOSITORY_URL: ${{ forgejo.event.pull_request.head.repo.clone_url }}
+          PR_COMMIT: ${{ forgejo.event.pull_request.head.sha }}
+        run: |
+          git init .
+          git remote add origin "$REPOSITORY_URL"
+          git fetch --depth=1 origin "$PR_COMMIT"
+          git checkout --detach "$PR_COMMIT"
+
+      # 检查不依赖PowerShell或PVF；每个配置独立限时，直接DLL入口避免重复SDK项目解析。
+      - name: Release 无资源构建
+        run: |
+          dotnet build ServerS5A9.sln -c "$CONFIGURATION" --nologo --artifacts-path build/check -m:1 -nr:false
+      - name: Release 分层规则检查
+        run: dotnet "build/check/bin/ArchitectureCheck/${CONFIGURATION,,}/ArchitectureCheck.dll"
+      - name: Release PvfLib 合成检查
+        run: dotnet "build/check/bin/PvfLib.Tests/${CONFIGURATION,,}/PvfLib.Tests.dll"
+      - name: Release 完整核心自测
+        run: dotnet "build/check/bin/DfoServer/${CONFIGURATION,,}/DfoServer.dll" --selftest-core
+      - name: Release 命令 TCP 检查
+        run: dotnet "build/check/bin/DfoServer/${CONFIGURATION,,}/DfoServer.dll" --selftest-tcp commands
+
+  # 保留分支保护使用的原检查名称；两个配置都成功才能通过。
+  no-pvf:
+    needs: [no-pvf-debug, no-pvf-release]
+    if: ${{ always() }}
+    runs-on: codeberg-tiny
+    timeout-minutes: 1
+    container:
+      image: alpine:3.22
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: 核对两个配置完整成功
+        env:
+          DEBUG_RESULT: ${{ needs.no-pvf-debug.result }}
+          RELEASE_RESULT: ${{ needs.no-pvf-release.result }}
+        run: test "$DEBUG_RESULT" = success && test "$RELEASE_RESULT" = success
