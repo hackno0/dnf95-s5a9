@@ -36,7 +36,13 @@ public sealed class CatalogIconService
         new(490912002, "蓝色小晶块补给包（100个）", "消耗品", "全部职业", "普通", "booster", 1, "Item/IconMaterial.img", 9),
         new(490912003, "红色小晶块补给包（100个）", "消耗品", "全部职业", "普通", "booster", 1, "Item/IconMaterial.img", 9),
         new(490912004, "白色小晶块补给包（100个）", "消耗品", "全部职业", "普通", "booster", 1, "Item/IconMaterial.img", 9),
-        new(490912005, "无色小晶块补给包（100个）", "消耗品", "全部职业", "普通", "booster", 1, "Item/IconMaterial.img", 9)
+        new(490912005, "无色小晶块补给包（100个）", "消耗品", "全部职业", "普通", "booster", 1, "Item/IconMaterial.img", 9),
+        new(490799920, "一期神器装扮礼盒（男鬼剑士）", "消耗品", "鬼剑士", "神器", "booster", 1, "Item/stackable/cash.img", 1),
+        new(420960000, "神器克隆装扮 帽子", "装备", "全部职业", "神器", "hat avatar", 1, "Item/stackable/cash.img", 1),
+        new(495280000, "2013吉蛇祈福装扮套装礼盒（暖暖）", "消耗品", "鬼剑士", "高级", "booster", 1, "Item/stackable/cash.img", 1),
+        new(840269100, "天1 冥域天空套自选礼盒", "消耗品", "全部职业", "稀有", "booster", 1, "Item/stackable/cash.img", 1),
+        new(10309901, "浓缩的魔能石 (30~50个)", "消耗品", "全部职业", "史诗", "booster", 1, "Item/IconMaterial.img", 0),
+        new(2675334, "装备继承核心材料", "材料", "全部职业", "神器", "material", 1, "Item/IconMaterial.img", 0)
     ];
 
     public sealed record CatalogItemDto(int Id, string Name, string Kind, string Job, string Rarity, string Slot, int Level, string IconPath, int IconFrame);
@@ -83,6 +89,12 @@ public sealed class CatalogIconService
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
         string q = (query ?? "").Trim();
+        string normKind = (kind ?? "").Trim().ToLowerInvariant() switch
+        {
+            "equipment" => "装备",
+            "stackable" => "消耗品",
+            _ => (kind ?? "").Trim()
+        };
 
         // Always match built-in 90 fusion items first on page 1
         var results = new List<CatalogItemDto>(pageSize);
@@ -91,7 +103,7 @@ public sealed class CatalogIconService
         {
             foreach (var item in BuiltinFusionItems)
             {
-                if (!string.IsNullOrEmpty(kind) && !item.Kind.Contains(kind, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(normKind) && !item.Kind.Contains(normKind, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!string.IsNullOrEmpty(rarity) && !item.Rarity.Contains(rarity, StringComparison.OrdinalIgnoreCase)) continue;
                 if (string.IsNullOrEmpty(q) ||
                     item.Id.ToString().Contains(q, StringComparison.OrdinalIgnoreCase) ||
@@ -133,10 +145,10 @@ public sealed class CatalogIconService
                 where.Add("name LIKE $q");
                 cmd.Parameters.AddWithValue("$q", "%" + q + "%");
             }
-            if (!string.IsNullOrEmpty(kind))
+            if (!string.IsNullOrEmpty(normKind))
             {
                 where.Add("kind = $kind");
-                cmd.Parameters.AddWithValue("$kind", kind);
+                cmd.Parameters.AddWithValue("$kind", normKind);
             }
             if (!string.IsNullOrEmpty(rarity))
             {

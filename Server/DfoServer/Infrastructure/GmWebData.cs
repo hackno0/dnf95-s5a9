@@ -20,7 +20,7 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     GmAccountManagement? accountManagement = null, GmProgressManagement? progressManagement = null, GmSocialManagement? socialManagement = null,
     RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null,
     GmInventoryManagement? inventoryManagement = null, OpsRulesConfiguration? opsRules = null,
-    AbyssEventSink? abyssEvents = null) : IGmWebData
+    AbyssEventSink? abyssEvents = null, Func<int, object>? powerRankingsProvider = null) : IGmWebData
 {
     public GmAudit Audit => audit;
 
@@ -43,8 +43,92 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
 
     public GmWebAccount[] Accounts() => accounts.ListAccounts().Select(row => new GmWebAccount(row.Account, row.Disabled, row.Revision, row.Characters)).ToArray();
 
+    public GmWebAccountDetail[] AccountsDetailed()
+    {
+        var onlineAccts = online.Snapshot().Select(x => x.Account).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return accounts.ListAccountsDetailed().Select(row => new GmWebAccountDetail(
+            row.Account, row.Disabled, row.Revision, row.Characters, row.Cera, row.TokenCera, onlineAccts.Contains(row.Account))).ToArray();
+    }
+
     public GmWebCharacter[]? Characters(string account) => accounts.ListCharacters(account)?.Select(row =>
         new GmWebCharacter(row.Id, row.Slot, row.Name, row.Job, row.GrowType, row.Level, row.Gold, row.Revision)).ToArray();
+
+    public GmWebAllCharacter[] AllCharacters()
+    {
+        var onlineIds = online.Snapshot().Select(x => (int)x.CharacterId).ToHashSet();
+        return accounts.ListAllCharacters().Select(row => new GmWebAllCharacter(
+            row.Account, row.Id, row.Slot, row.Name, row.Job, row.GrowType, row.Level, row.Gold, row.Revision, onlineIds.Contains(row.Id))).ToArray();
+    }
+
+    public string[] ReadPrivilegeAccounts() => opsRules?.Settings.GetPrivilegeAccounts() ?? [];
+
+    public string[] SavePrivilegeAccounts(string[] list)
+    {
+        if (opsRules is null) return [];
+        opsRules.Settings.ReplacePrivilegeAccounts(list);
+        return opsRules.Settings.GetPrivilegeAccounts();
+    }
+
+    public object ReadPowerRankings(int limit) => powerRankingsProvider is not null ? powerRankingsProvider(limit) : Array.Empty<object>();
+
+    public object DeliverBatchMail(GmBatchMailRequest request)
+    {
+        var targets = new List<(string Account, string Name)>();
+        if (request.OnlineOnly)
+        {
+            foreach (var on in online.Snapshot())
+                if (!string.IsNullOrWhiteSpace(on.Name))
+                    targets.Add((on.Account, on.Name));
+        }
+        else if (!string.IsNullOrWhiteSpace(request.Account) && !string.IsNullOrWhiteSpace(request.Name))
+        {
+            targets.Add((request.Account.Trim(), request.Name.Trim()));
+        }
+
+        if (targets.Count == 0)
+            throw new InvalidOperationException(request.OnlineOnly ? "当前无在线角色可发送邮件" : "目标账号或角色名无效");
+
+        string mailText = string.IsNullOrWhiteSpace(request.Body)
+            ? (string.IsNullOrWhiteSpace(request.Title) ? "管理员礼物" : request.Title.Trim())
+            : request.Body.Trim();
+        if (mailText.Length > 60) mailText = mailText[..60];
+
+        var items = request.Items ?? [];
+        int sentTargets = 0;
+        int totalOps = 0;
+        var failures = new List<string>();
+
+        foreach (var (acct, name) in targets)
+        {
+            bool anyOk = false;
+            if (request.Gold > 0)
+            {
+                string gr = DeliverGoldMail(acct, name, (uint)request.Gold, mailText);
+                totalOps++;
+                if (gr.StartsWith("OK ", StringComparison.Ordinal)) anyOk = true;
+                else failures.Add($"{acct}/{name} 金币: {gr}");
+            }
+            foreach (var it in items)
+            {
+                string cmd = $"account {acct} grant {name} {it.ItemId} {it.Count} {it.Upgrade} {it.Refine} mail"
+                    + (string.IsNullOrWhiteSpace(it.Amp) ? "" : " " + it.Amp)
+                    + (it.Unseal == true ? " seal:open" : "")
+                    + (it.Quality is { } q ? " quality:" + q : "")
+                    + (it.ClearPeriod == true ? " period:off" : "");
+                string ir = command(cmd);
+                totalOps++;
+                if (ir.StartsWith("OK ", StringComparison.Ordinal)) anyOk = true;
+                else failures.Add($"{acct}/{name} 物品{it.ItemId}: {ir}");
+            }
+            if (anyOk)
+            {
+                NotifyMailArrived(acct, name);
+                sentTargets++;
+            }
+        }
+
+        return new { targets = targets.Count, sentTargets, totalOps, failedCount = failures.Count, failures = failures.Take(20).ToArray() };
+    }
 
     public string Command(string line) => command(line);
     public Task<object> ManageInventoryAsync(GmInventoryChange change) =>

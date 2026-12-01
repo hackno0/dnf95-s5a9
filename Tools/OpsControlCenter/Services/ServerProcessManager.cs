@@ -113,6 +113,10 @@ public sealed class ServerProcessManager : IAsyncDisposable
             psi.ArgumentList.Add("--max-game-connections"); psi.ArgumentList.Add(Math.Clamp(options.MaxGameConnections, 16, 2048).ToString());
             psi.ArgumentList.Add("--min-clear-ms"); psi.ArgumentList.Add(Math.Clamp(options.MinClearMs, 0, 600000).ToString());
             psi.ArgumentList.Add("--fast-clear-action"); psi.ArgumentList.Add(options.FastClearAction is "Reject" ? "Reject" : "Audit");
+            int opsPort = 28080;
+            if (Uri.TryCreate(options.ListenUrl.Replace("0.0.0.0", "127.0.0.1").Replace("*", "127.0.0.1"), UriKind.Absolute, out var listenUri) && listenUri.Port > 0)
+                opsPort = listenUri.Port;
+            psi.ArgumentList.Add("--ops-callback-url"); psi.ArgumentList.Add($"http://127.0.0.1:{opsPort}");
 
             var proc = Process.Start(psi);
             if (proc is null) return (false, "拉起 DfoServer 进程失败");
@@ -221,6 +225,43 @@ public sealed class ServerProcessManager : IAsyncDisposable
             return lines.ToArray();
         }
         catch { return GetRecentLogs(limit, keyword); }
+    }
+
+    public string[] ReadFastClearAnomalies(int limit = 200)
+    {
+        return TailServerJsonl(limit * 4, "fast_clear")
+            .Concat(TailServerJsonl(limit * 4, "anomaly"))
+            .Distinct()
+            .TakeLast(limit)
+            .ToArray();
+    }
+
+    public string GetCurrentDisplayMode()
+    {
+        string dataDir = string.IsNullOrWhiteSpace(options.GameDataDir) ? "" : Path.GetFullPath(options.GameDataDir);
+        string world = Path.Combine(dataDir, "DisplayCompat.world.json");
+        if (!File.Exists(world)) return "unknown";
+        long len = new FileInfo(world).Length;
+        return len > 16_000_000 ? "wide" : "native";
+    }
+
+    public (bool Ok, string Message) SwitchDisplayMode(string mode)
+    {
+        if (mode is not ("wide" or "native")) return (false, "显示模式仅支持 wide 或 native");
+        string dataDir = string.IsNullOrWhiteSpace(options.GameDataDir) ? "" : Path.GetFullPath(options.GameDataDir);
+        if (string.IsNullOrWhiteSpace(dataDir)) return (false, "未配置 GameDataDir");
+        string? exeDir = string.IsNullOrWhiteSpace(options.DfoServerExecutable) ? null : Path.GetDirectoryName(Path.GetFullPath(options.DfoServerExecutable));
+        string[] candidates = [
+            Path.Combine(dataDir, "DisplayProfiles", mode, "DisplayCompat.world.json"),
+            exeDir is not null ? Path.Combine(exeDir, "DisplayProfiles", mode, "DisplayCompat.world.json") : "",
+            Path.Combine(Path.GetDirectoryName(dataDir) ?? dataDir, "DisplayProfiles", mode, "DisplayCompat.world.json")
+        ];
+        string? src = candidates.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p));
+        if (src is null) return (false, $"未在服务端找到 {mode} 对应的 DisplayCompat.world.json 模板");
+        string dst = Path.Combine(dataDir, "DisplayCompat.world.json");
+        File.Copy(src, dst, overwrite: true);
+        AppendLog($"[CONTROL] 已切换服务端 DisplayCompat.world.json -> {mode}（重启服务端生效）");
+        return (true, $"已切换为 {mode} 模式，请重启游戏服务端使客户端同步生效。");
     }
 
     private async Task PumpStreamAsync(StreamReader reader, string prefix)

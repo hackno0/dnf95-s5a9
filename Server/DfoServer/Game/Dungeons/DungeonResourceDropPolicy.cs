@@ -15,7 +15,7 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
     DungeonRiftEpicDropPolicy? riftEpics = null, PandemoniumRegionalDropPolicy? regional = null, AssaultMaterialDropPolicy? assaultMaterials = null,
     EpicRoad2019HiddenBossDropPolicy? epicRoadHiddenBoss = null, TayberrsDropPolicy? tayberrs = null,
     CarbonCrystalDropPolicy? carbonCrystal = null, LostLandCrystalDropPolicy? lostLandCrystals = null,
-    OpsRulesSettings? opsRules = null)
+    OpsRulesSettings? opsRules = null, Func<ushort, bool>? hasPrivilegeCard = null)
 {
     public const string Rule = "pvf-monster-reference-v2";
     public static ImmutableArray<string> RetainedFields { get; } = ["drop prob[4]", "rarity row[3]",
@@ -102,10 +102,52 @@ internal sealed class DungeonResourceDropPolicy(DungeonDropRuleCatalog rules, Du
             if (carbonCrystal is not null) plan = carbonCrystal.Extend(plan, entry, monster);
             if (lostLandCrystals is not null) plan = lostLandCrystals.Extend(plan, entry, monster);
             plan = DungeonDropControlSnapshot.Apply(plan, dropMultipliers);
+            if (opsRules?.Current.PrivilegeCard is { Enabled: true } privCard && hasPrivilegeCard?.Invoke(entry.CharacterId) == true)
+                plan = ApplyPrivilegeCardBonuses(plan, privCard);
             if (epicRoadHiddenBoss is not null) plan = epicRoadHiddenBoss.Extend(plan, entry, monster);
             plan = plan.WithDisjointRestrictions(entry.DisjointForbiddenDropRarities);
             plans.Add(key, plan);
             return plan;
+        };
+    }
+
+    // 特权卡掉落被动加成（严格对齐 GM v50 规则：金币数量%、深渊史诗概率%、独立掉落概率%且不增加独立次数）
+    static DungeonDropGenerationPlan ApplyPrivilegeCardBonuses(DungeonDropGenerationPlan plan, OpsPrivilegeCardSettings priv)
+    {
+        if (priv.GoldDropPercent <= 0 && priv.HellEpicPercent <= 0 && priv.IndependentDropPercent <= 0)
+            return plan;
+        decimal goldMult = 1m + priv.GoldDropPercent / 100m;
+        decimal epicMult = 1m + priv.HellEpicPercent / 100m;
+        decimal indepMult = 1m + priv.IndependentDropPercent / 100m;
+
+        var trials = plan.Trials.Select(trial =>
+        {
+            var updated = trial;
+            if (priv.GoldDropPercent > 0 && updated.Category == DungeonDropCategory.Gold && updated.Gold is not null)
+                updated = updated with { GoldMultiplier = updated.GoldMultiplier * goldMult };
+            if (priv.IndependentDropPercent > 0 && updated.IndependentDrop && updated.Threshold > 0)
+            {
+                int boosted = (int)decimal.Min(updated.ProbabilityDenominator, decimal.Floor(updated.Threshold * indepMult));
+                updated = updated with { Threshold = boosted };
+            }
+            if (priv.HellEpicPercent > 0 && !updated.IndependentDrop)
+            {
+                bool hasEpicDirect = updated.Items is { Entries.Length: > 0 } direct &&
+                    direct.Entries.Any(r => DungeonEpicDropAdjustment.IsEpic(r.Template));
+                bool hasEpicRarity = updated.Category == DungeonDropCategory.Equipment && !updated.RarityPools.IsDefaultOrEmpty &&
+                    updated.RarityPools.Length == 7 && updated.RarityPools[4].CandidatePools.Any(p => p.TotalWeight > 0);
+                if (hasEpicDirect || hasEpicRarity)
+                    updated = DungeonDropControlSnapshot.ApplyTrial(updated, new DungeonDropMultipliers(Equipment: epicMult));
+            }
+            return updated;
+        });
+
+        return new(plan.ResourceSource + ";privilege-card-v1", trials, plan.ReferenceQuality, plan.Amplification, plan.Sarpoza)
+        {
+            OrdinaryLukeDailySource = plan.OrdinaryLukeDailySource,
+            DropMultipliers = plan.DropMultipliers,
+            ExcludeLowEquipment = plan.ExcludeLowEquipment,
+            ExcludeLowMaterials = plan.ExcludeLowMaterials
         };
     }
 

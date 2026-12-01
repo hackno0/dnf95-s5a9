@@ -46,5 +46,18 @@ internal static partial class GmWebServer
         });
         app.MapGet("/api/abyss-events", (long? after, int? limit) =>
             Results.Json(new { ok = true, data = data.ReadAbyssEvents(after ?? 0, Math.Clamp(limit ?? 200, 1, 1000)) }));
+        app.MapGet("/api/configurations/privilege-accounts", () =>
+            Results.Json(new { ok = true, data = data.ReadPrivilegeAccounts() }));
+        app.MapPost("/api/configurations/privilege-accounts", (HttpContext http, PrivilegeAccountsBody body) =>
+        {
+            if (body.Confirm != true || body.Accounts is null) return Bad("请提供特权账号列表并确认");
+            var saved = data.SavePrivilegeAccounts(body.Accounts);
+            data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "privilege-accounts", "-", $"同步 {saved.Length} 个特权账号", true, "", "", "OK"));
+            return Results.Json(new { ok = true, data = saved });
+        });
+        app.MapGet("/api/rankings/power", (int? limit) =>
+            Results.Json(new { ok = true, data = data.ReadPowerRankings(Math.Clamp(limit ?? 100, 1, 200)) }));
     }
+
+    sealed record PrivilegeAccountsBody(string[]? Accounts, bool? Confirm);
 }

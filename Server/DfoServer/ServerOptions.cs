@@ -37,6 +37,8 @@ internal sealed record ServerOptions
     // 副本异常极速通关检测：0 表示关闭；非零时对非练习/非教学/非修炼场通关低于该毫秒的记录告警或拦截。
     public int MinDungeonClearMilliseconds { get; init; }
     public FastClearAnomalyAction FastClearAction { get; init; } = FastClearAnomalyAction.Audit;
+    // 可选回环 OpsControlCenter 地址（用于游戏内 /cdk、/特权、/新手礼、/深渊榜 聊天指令回调），默认关闭。
+    public string? OpsCallbackUrl { get; init; }
     public int PacketHttpPort { get; init; }
     public string PvfPath { get; init; } = Path.Combine(AppContext.BaseDirectory, "Data", "Pvf", "Script.pvf");
     public string DataDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "Data");
@@ -125,6 +127,7 @@ internal sealed record ServerOptions
                     "--max-game-connections" => value with { MaxGameConnections = Number(argument, name) },
                     "--min-clear-ms" => value with { MinDungeonClearMilliseconds = Number(argument, name) },
                     "--fast-clear-action" => value with { FastClearAction = Mode<FastClearAnomalyAction>(argument, name) },
+                    "--ops-callback-url" => value with { OpsCallbackUrl = LoopbackHttpUrl(argument, name) },
                     "--packet-http-port" => value with { PacketHttpPort = Number(argument, name) },
                     "--pvf-path" => value with { PvfPath = StoragePath(argument, name) },
                     "--data-dir" => value with { DataDirectory = StoragePath(argument, name) },
@@ -221,6 +224,15 @@ internal sealed record ServerOptions
         {
             throw new InvalidDataException(name + " 路径无效", error);
         }
+    }
+
+    static string LoopbackHttpUrl(string argument, string name)
+    {
+        if (!Uri.TryCreate(argument, UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https") ||
+            !uri.IsLoopback)
+            throw new InvalidDataException(name + " 必须为本机回环 HTTP(S) 地址");
+        return uri.GetLeftPart(UriPartial.Authority);
     }
 
     static T Mode<T>(string argument, string name) where T : struct, Enum =>

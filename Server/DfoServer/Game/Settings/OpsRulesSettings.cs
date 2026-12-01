@@ -36,7 +36,7 @@ internal sealed record OpsServerSettings(
     bool AutoGuildEnabled = false,
     uint AutoGuildId = 1,
     bool GuildLeaveDisabled = false,
-    bool NpcAvatarSell = true,
+    bool NpcAvatarSell = false,
     bool NpcPetSell = true,
     bool AllowMailDiscard = true,
     int DailyCharacterLimit = -1,
@@ -170,6 +170,40 @@ internal sealed record OpsActivityControlSettings(
     string[]? DisabledIds = null,
     Dictionary<string, OpsDungeonSchedule>? DungeonSchedules = null);
 
+internal sealed record OpsHelperSettings(
+    bool AutoFire = true,
+    bool AbyssLoop = true,
+    bool QuickWarp = true,
+    bool AutoPickup = true);
+
+internal sealed record OpsRechargeSettings(
+    bool Enabled = false,
+    string Url = "");
+
+internal sealed record OpsDungeonRule(
+    int DungeonId,
+    string Name,
+    int CharDailyLimit = 0,
+    int CharWeeklyLimit = 0,
+    int AccountDailyLimit = 0,
+    int AccountWeeklyLimit = 0,
+    uint EntryGold = 0,
+    int TicketItemId = 0,
+    int TicketCount = 0,
+    int KeepMaterialId = 0,
+    int MonsterDamagePercent = 100);
+
+internal sealed record OpsJobDamageRule(
+    int Job,
+    int GrowType,
+    string Name,
+    int DamagePercent = 100);
+
+internal sealed record OpsEpicTitleBonus(
+    int ItemId,
+    string Name,
+    int BonusCera = 0);
+
 internal sealed record OpsRulesDocument(
     OpsServerSettings ServerSettings,
     OpsPrivilegeCardSettings PrivilegeCard,
@@ -177,8 +211,19 @@ internal sealed record OpsRulesDocument(
     OpsEnchanterFeeSettings EnchanterFee,
     OpsEmblemExtractorSettings EmblemExtractor,
     OpsEquipmentInheritanceSettings EquipmentInheritance,
-    OpsActivityControlSettings ActivityControl)
+    OpsActivityControlSettings ActivityControl,
+    OpsHelperSettings? HelperSettings = null,
+    OpsRechargeSettings? RechargeSettings = null,
+    OpsDungeonRule[]? DungeonRules = null,
+    OpsJobDamageRule[]? JobDamageRules = null,
+    OpsEpicTitleBonus[]? EpicTitleBonuses = null)
 {
+    public OpsHelperSettings EffectiveHelperSettings => HelperSettings ?? new OpsHelperSettings();
+    public OpsRechargeSettings EffectiveRechargeSettings => RechargeSettings ?? new OpsRechargeSettings();
+    public OpsDungeonRule[] EffectiveDungeonRules => DungeonRules ?? [];
+    public OpsJobDamageRule[] EffectiveJobDamageRules => JobDamageRules ?? [];
+    public OpsEpicTitleBonus[] EffectiveEpicTitleBonuses => EpicTitleBonuses ?? [];
+
     // 上游兼容默认（零侵入）
     public static OpsRulesDocument UpstreamDefault { get; } = new(
         new OpsServerSettings(),
@@ -187,7 +232,10 @@ internal sealed record OpsRulesDocument(
         new OpsEnchanterFeeSettings(),
         new OpsEmblemExtractorSettings(),
         new OpsEquipmentInheritanceSettings(),
-        new OpsActivityControlSettings([], []));
+        new OpsActivityControlSettings([], []),
+        new OpsHelperSettings(),
+        new OpsRechargeSettings(),
+        [], [], []);
 
     // 90 端「轮回」开服实配一键模板（严格对齐 live_global_config_20261201.json）
     public static OpsRulesDocument Preset90Samsara { get; } = new(
@@ -248,7 +296,10 @@ internal sealed record OpsRulesDocument(
                 ["heras_assault"] = new("always", [], "00:00", "24:00"),
                 ["insect_habitat"] = new("always", [], "00:00", "24:00"),
                 ["southern_altar"] = new("always", [], "00:00", "24:00")
-            }));
+            }),
+        new OpsHelperSettings(AutoFire: true, AbyssLoop: true, QuickWarp: true, AutoPickup: true),
+        new OpsRechargeSettings(Enabled: false, Url: ""),
+        [], [], []);
 
     public void Validate()
     {
@@ -259,6 +310,10 @@ internal sealed record OpsRulesDocument(
         (EmblemExtractor ?? throw new InvalidDataException("缺少 emblemExtractor")).Validate();
         (EquipmentInheritance ?? throw new InvalidDataException("缺少 equipmentInheritance")).Validate();
         if (ActivityControl is null) throw new InvalidDataException("缺少 activityControl");
+        if (EffectiveDungeonRules.Any(r => r.DungeonId <= 0 || r.MonsterDamagePercent is < 0 or > 10000))
+            throw new InvalidDataException("指定副本规则参数无效");
+        if (EffectiveJobDamageRules.Any(r => r.DamagePercent is < 0 or > 10000))
+            throw new InvalidDataException("职业伤害倍率须在 0–10000% 之间");
     }
 
     public static int RollWeighted(OpsWeightedOption[] options, Func<int, int> next)
@@ -279,6 +334,8 @@ internal sealed record OpsRulesDocument(
 internal sealed class OpsRulesSettings
 {
     volatile OpsRulesDocument current = OpsRulesDocument.UpstreamDefault;
+    volatile ImmutableHashSet<string> activePrivilegeAccounts = ImmutableHashSet<string>.Empty.WithComparer(StringComparer.OrdinalIgnoreCase);
+
     public OpsRulesDocument Current => current;
 
     public void Replace(OpsRulesDocument document)
@@ -286,6 +343,19 @@ internal sealed class OpsRulesSettings
         document.Validate();
         current = document;
     }
+
+    public void ReplacePrivilegeAccounts(IEnumerable<string> accounts)
+    {
+        var set = accounts.Where(a => !string.IsNullOrWhiteSpace(a))
+            .Select(a => a.Trim())
+            .ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+        activePrivilegeAccounts = set;
+    }
+
+    public bool HasActivePrivilege(string? account)
+        => !string.IsNullOrWhiteSpace(account) && activePrivilegeAccounts.Contains(account.Trim());
+
+    public string[] GetPrivilegeAccounts() => activePrivilegeAccounts.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
 
     public (ushort OrdinaryMax, ushort BlackDiamondMax) FatigueLimits()
     {

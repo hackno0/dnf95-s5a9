@@ -841,7 +841,8 @@ internal static class ServerRuntime
                     ? new EpicRoad2019HiddenBossDropPolicy(harlemEpics.Super
                         ?? throw new InvalidDataException("超星河隐藏领主缺少 area54/list5 超界史诗池")) : null,
                 tayberrs: tayberrsDrops, carbonCrystal: new CarbonCrystalDropPolicy(itemResources.Items.Get),
-                lostLandCrystals: lostLandCrystals, opsRules: opsRules.Settings);
+                lostLandCrystals: lostLandCrystals, opsRules: opsRules.Settings,
+                hasPrivilegeCard: charId => opsRules.Settings.HasActivePrivilege(online.FindConnectionByCharacterId(charId)?.Session.OnlineCharacter()?.Account));
             dropControl.Inspect = new DungeonDropInspection(dungeonCatalog, rooms, resourceDrops, dropControl.Settings).Query;
             passiveDrops = new(dungeonCatalog.Get, itemResources.Items.Get, DungeonDropRuleCatalog.LoadObjects(pvf), dropCandidates, amplificationDrops,
                 dropControl.Settings);
@@ -1087,7 +1088,7 @@ internal static class ServerRuntime
             new InventoryExpansionHandler(new InventoryExpansionService(itemResources.Items, clock), inventoryProjection, log),
             cargoHandler,
             new ShopHandler(
-                new InventoryShopService(itemResources.Items, itemResources.Shops, itemResources.GoldLimits, itemResources.EpicPieces, clock, serverItemRules, epicRoadAvailable: epicRoad2019Enabled),
+                new InventoryShopService(itemResources.Items, itemResources.Shops, itemResources.GoldLimits, itemResources.EpicPieces, clock, serverItemRules, epicRoadAvailable: epicRoad2019Enabled, opsRules: opsRules.Settings),
                 cashShop,
                 inventoryProjection, log,
                 new Game.Marriage.MarriageShopService(itemResources.Items, itemResources.Shops,
@@ -1244,7 +1245,8 @@ internal static class ServerRuntime
                     itemResources.CharacterInvestmentMetadata, itemResources.CollectBoxes, itemResources.RandomOptions),
                     new Game.Characters.CombatPowerService(itemResources.Items, itemResources.CharacterInvestmentMetadata, stats, characters,
                         itemResources.CollectBoxes, itemResources.EpicCollection, itemResources.EpicCollectionNativeBox)), chatEmoticons,
-                promotionPage: promotionPage, learning: learning, helperShops: itemResources.Shops)
+                promotionPage: promotionPage, learning: learning, helperShops: itemResources.Shops,
+                opsChatCommand: CreateOpsChatCommand(options.OpsCallbackUrl))
 #if DEBUG
                 { DebugDungeonKill = dungeon is DungeonHandler killHandler ? killHandler.DebugKillAsync : null }
 #endif
@@ -1297,8 +1299,50 @@ internal static class ServerRuntime
         bool rechargeWebAvailable = false;
         var geometrySignatures = GameWorld.Maps.MapGeometryCapabilities.Build(pvf, towns.Geometry, towns.GeometryPaths);
         log.Write("startup", new { Stage = "Common map geometry capability", State = "complete", Maps = geometrySignatures.Count });
+        var gmAccountDir = new GmAccountDirectory(Path.Combine(options.DataDirectory, "game.db"));
+        var gmCombatPower = new Game.Characters.CombatPowerService(itemResources.Items, itemResources.CharacterInvestmentMetadata, stats, characters,
+            itemResources.CollectBoxes, itemResources.EpicCollection, itemResources.EpicCollectionNativeBox);
+        var powerRankCache = new System.Collections.Concurrent.ConcurrentDictionary<int, (int Power, string Grade, string Profession)>();
+        object ReadPowerRankings(int limit)
+        {
+            var onlineSnaps = online.Snapshot().ToDictionary(x => (int)x.CharacterId);
+            var allChars = gmAccountDir.ListAllCharacters();
+            var rows = new List<(string Account, int Id, string Name, string Profession, int Level, int Power, string Grade, bool Online)>(allChars.Length);
+            foreach (var c in allChars)
+            {
+                bool isOn = onlineSnaps.ContainsKey(c.Id);
+                string profName;
+                try { profName = characters.Get((byte)c.Job).GrowthOptions.DisplayName((byte)c.GrowType); }
+                catch (InvalidDataException) { profName = $"职业{c.Job}"; }
+                int power = c.Level * 100;
+                string grade = "-";
+                if (isOn && online.Find(c.Account) is { } sess && sess.TryBeginSelfCharacterScore() is { Capture: { } cap })
+                {
+                    try
+                    {
+                        var res = gmCombatPower.Calculate(cap.Snapshot);
+                        power = res.Total;
+                        grade = res.Grade.ToString();
+                        if (!string.IsNullOrWhiteSpace(res.Profession)) profName = res.Profession;
+                        powerRankCache[c.Id] = (power, grade, profName);
+                    }
+                    catch (Exception) { }
+                    finally { sess.EndSelfCharacterScore(cap); }
+                }
+                else if (powerRankCache.TryGetValue(c.Id, out var cached))
+                {
+                    power = cached.Power;
+                    grade = cached.Grade;
+                    profName = cached.Profession;
+                }
+                rows.Add((c.Account, c.Id, c.Name, profName, c.Level, power, grade, isOn));
+            }
+            return rows.OrderByDescending(r => r.Power).ThenByDescending(r => r.Level).Take(limit)
+                .Select((r, idx) => new { rank = idx + 1, account = r.Account, characterId = r.Id, characterName = r.Name, profession = r.Profession, level = r.Level, power = r.Power, grade = r.Grade, online = r.Online })
+                .ToArray();
+        }
         Func<PacketCapture?, CancellationToken, Task> gmWeb = (capture, stop) => GmWebServer.RunWithRechargeAsync(options.GmWebPort, options.RechargeWebPort,
-            new GmWebData(options, startedAt, online, new GmAccountDirectory(Path.Combine(options.DataDirectory, "game.db")),
+            new GmWebData(options, startedAt, online, gmAccountDir,
                 DevelopmentCommand, mailbox, itemResources.GoldLimits, new GmAudit(Path.Combine(options.DataDirectory, "gm-audit.jsonl"), options.FileLogsEnabled), raidWindows,
                 new GameWorld.Events.EventResourceCatalog(pvf), promotions, promotionConfiguration, monsterAi, dropControl,
                 new GmAccountManagement(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")), owners),
@@ -1307,7 +1351,7 @@ internal static class ServerRuntime
                 raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces),
                 new GmInventoryManagement(repository, owners, online,
                     new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), mailbox),
-                opsRules, abyssEvents), stop, capture, options,
+                opsRules, abyssEvents, ReadPowerRankings), stop, capture, options,
                 available => { rechargeWebAvailable = available; webReady.TrySetResult(); },
                 error => log.Write("client_web_failed", new { Address = options.ListenAddress, Port = options.RechargeWebPort,
                     Reason = error.GetType().Name, error.Message, Continuing = "Game listeners remain enabled" }),
@@ -1444,5 +1488,31 @@ internal static class ServerRuntime
             log.Write("gm", new { Ok = result.StartsWith("OK ", StringComparison.Ordinal), Result = result.Length > 180 ? result[..180] : result });
             return result;
         }
+    }
+
+    static Func<string, string, string, Task<string?>>? CreateOpsChatCommand(string? opsCallbackUrl)
+    {
+        if (string.IsNullOrWhiteSpace(opsCallbackUrl)) return null;
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+        string endpoint = opsCallbackUrl.TrimEnd('/') + "/api/internal/player-command";
+        return async (account, charName, text) =>
+        {
+            if (text.Equals("/帮助", StringComparison.Ordinal))
+                return "【轮回95游戏内福利指令】\n/cdk 兑换码 — 兑换 CDK 或全服口令码\n/特权 — 领取特权卡每日金币/点券/道具\n/新手礼 — 领取注册 1000 点券新手礼\n/深渊榜 — 查看本周深渊史诗排行榜\n/战力榜 — 查看全服战力排行榜\n#战力 — 查看本人详细战斗力";
+            try
+            {
+                string payload = System.Text.Json.JsonSerializer.Serialize(new { account, characterName = charName, command = text });
+                using var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
+                using var resp = await http.PostAsync(endpoint, content);
+                string body = await resp.Content.ReadAsStringAsync();
+                using var doc = System.Text.Json.JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("reply", out var rep) && rep.GetString() is { } msg) return msg;
+                return doc.RootElement.TryGetProperty("error", out var err) ? err.GetString() : "执行完成";
+            }
+            catch (Exception)
+            {
+                return "运营中心暂不可用，请稍后重试。";
+            }
+        };
     }
 }

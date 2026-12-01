@@ -20,7 +20,17 @@ public sealed record InviteCodeRow(
 
 public sealed record CdkCampaignRow(
     long Id, string Name, string Mode, string? WordCode, int MaxPerAccount, int MaxTotal,
-    long? ExpiresAt, uint Gold, int Cera, int TokenCera, string ItemsJson, bool Enabled, long CreatedAt, int RedeemedCount);
+    long? ExpiresAt, uint Gold, int Cera, int TokenCera, string ItemsJson, bool Enabled, long CreatedAt, int RedeemedCount,
+    int PrivilegeDays = 0);
+
+public sealed record AccountLoginInfo(string Account, string LastIp, long LastLoginAt);
+public sealed record MailTemplateRow(long Id, string Name, string Title, string Body, uint Gold, string ItemsJson, long CreatedAt);
+public sealed record MailHistoryRow(long Id, string Operator, string TargetDesc, string Title, string Body, uint Gold, string ItemsJson, string Status, long CreatedAt);
+public sealed record ActivityScheduleRow(
+    long Id, string Name, string ActivityType, string Mode, long StartAt, long EndAt,
+    string WeekdaysJson, string DailyTime, string Eligibility, string MailTitle, string MailBody,
+    uint Gold, string ItemsJson, string ParamsJson, bool Enabled, string State, long? LastRunAt, long CreatedAt);
+public sealed record ActivityRunRow(long Id, long ScheduleId, string ScheduleName, string ActivityType, string Summary, bool Ok, long CreatedAt);
 
 public sealed record CdkCodeRow(string Code, long CampaignId, string? UsedByAccount, string? UsedCharacter, long? UsedAt);
 
@@ -224,8 +234,71 @@ public sealed class OpsDatabase
                     detail TEXT NOT NULL,
                     ok INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS account_login_log(
+                    account TEXT PRIMARY KEY,
+                    last_ip TEXT NOT NULL DEFAULT '',
+                    last_login_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS mail_templates(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    gold INTEGER NOT NULL DEFAULT 0,
+                    items_json TEXT NOT NULL DEFAULT '[]',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS mail_send_history(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    operator TEXT NOT NULL,
+                    target_desc TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    gold INTEGER NOT NULL DEFAULT 0,
+                    items_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS activity_schedules(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    activity_type TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'range',
+                    start_at INTEGER NOT NULL DEFAULT 0,
+                    end_at INTEGER NOT NULL DEFAULT 0,
+                    weekdays_json TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]',
+                    daily_time TEXT NOT NULL DEFAULT '20:00',
+                    eligibility TEXT NOT NULL DEFAULT 'per_char_daily_online',
+                    mail_title TEXT NOT NULL DEFAULT '每日在线奖励',
+                    mail_body TEXT NOT NULL DEFAULT '感谢您的支持，祝您游戏愉快！',
+                    gold INTEGER NOT NULL DEFAULT 0,
+                    items_json TEXT NOT NULL DEFAULT '[]',
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    last_run_at INTEGER,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS activity_runs(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    schedule_id INTEGER NOT NULL,
+                    schedule_name TEXT NOT NULL,
+                    activity_type TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    ok INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
+
+            // 兼容旧库平滑迁移：为 cdk_campaigns 补齐 privilege_days 列
+            try
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = "ALTER TABLE cdk_campaigns ADD COLUMN privilege_days INTEGER NOT NULL DEFAULT 0";
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException) { /* 列已存在 */ }
 
             // 默认注册策略（严格对齐 90 live_ops_settings_20261201.json）
             if (GetKvRaw(conn, "register_policy") is null)
@@ -643,7 +716,8 @@ public sealed class OpsDatabase
         cmd.CommandText = """
             SELECT c.id,c.name,c.mode,c.word_code,c.max_per_account,c.max_total,c.expires_at,
                    c.gold,c.cera,c.token_cera,c.items_json,c.enabled,c.created_at,
-                   (SELECT COUNT(*) FROM cdk_redemptions r WHERE r.campaign_id=c.id)
+                   (SELECT COUNT(*) FROM cdk_redemptions r WHERE r.campaign_id=c.id),
+                   c.privilege_days
             FROM cdk_campaigns c ORDER BY c.id DESC
             """;
         using var r = cmd.ExecuteReader();
@@ -653,14 +727,14 @@ public sealed class OpsDatabase
             list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
                 r.GetInt32(4), r.GetInt32(5), r.IsDBNull(6) ? null : r.GetInt64(6),
                 checked((uint)r.GetInt64(7)), r.GetInt32(8), r.GetInt32(9), r.GetString(10),
-                r.GetInt32(11) != 0, r.GetInt64(12), r.GetInt32(13)));
+                r.GetInt32(11) != 0, r.GetInt64(12), r.GetInt32(13), r.GetInt32(14)));
         }
         return list;
     }
 
     public (long CampaignId, List<string> GeneratedCodes) CreateCampaign(
         string name, string mode, string? wordCode, int generateCount, int maxPerAccount, int maxTotal,
-        long? expiresAt, uint gold, int cera, int tokenCera, string itemsJson)
+        long? expiresAt, uint gold, int cera, int tokenCera, string itemsJson, int privilegeDays = 0)
     {
         if (mode is not ("single_cdk" or "word_code")) throw new ArgumentException("mode 必须是 single_cdk 或 word_code");
         string? normWord = mode == "word_code" ? (wordCode ?? "").Trim().ToUpperInvariant() : null;
@@ -675,8 +749,8 @@ public sealed class OpsDatabase
             using var ins = conn.CreateCommand();
             ins.Transaction = tx;
             ins.CommandText = """
-                INSERT INTO cdk_campaigns(name,mode,word_code,max_per_account,max_total,expires_at,gold,cera,token_cera,items_json,enabled,created_at)
-                VALUES($n,$m,$w,$mpa,$mt,$exp,$g,$c,$tc,$ij,1,$now);
+                INSERT INTO cdk_campaigns(name,mode,word_code,max_per_account,max_total,expires_at,gold,cera,token_cera,items_json,privilege_days,enabled,created_at)
+                VALUES($n,$m,$w,$mpa,$mt,$exp,$g,$c,$tc,$ij,$pd,1,$now);
                 SELECT last_insert_rowid();
                 """;
             ins.Parameters.AddWithValue("$n", name.Trim());
@@ -689,6 +763,7 @@ public sealed class OpsDatabase
             ins.Parameters.AddWithValue("$c", Math.Max(0, cera));
             ins.Parameters.AddWithValue("$tc", Math.Max(0, tokenCera));
             ins.Parameters.AddWithValue("$ij", string.IsNullOrWhiteSpace(itemsJson) ? "[]" : itemsJson);
+            ins.Parameters.AddWithValue("$pd", Math.Max(0, privilegeDays));
             ins.Parameters.AddWithValue("$now", now);
             long campId = (long)ins.ExecuteScalar()!;
 
@@ -802,14 +877,14 @@ public sealed class OpsDatabase
             using (var c = conn.CreateCommand())
             {
                 c.Transaction = tx;
-                c.CommandText = "SELECT id,name,mode,word_code,max_per_account,max_total,expires_at,gold,cera,token_cera,items_json,enabled,created_at FROM cdk_campaigns WHERE id=$id";
+                c.CommandText = "SELECT id,name,mode,word_code,max_per_account,max_total,expires_at,gold,cera,token_cera,items_json,enabled,created_at,privilege_days FROM cdk_campaigns WHERE id=$id";
                 c.Parameters.AddWithValue("$id", campId.Value);
                 using var cr = c.ExecuteReader();
                 if (!cr.Read()) { error = "兑换活动不存在"; return false; }
                 campaign = new(cr.GetInt64(0), cr.GetString(1), cr.GetString(2), cr.IsDBNull(3) ? null : cr.GetString(3),
                     cr.GetInt32(4), cr.GetInt32(5), cr.IsDBNull(6) ? null : cr.GetInt64(6),
                     checked((uint)cr.GetInt64(7)), cr.GetInt32(8), cr.GetInt32(9), cr.GetString(10),
-                    cr.GetInt32(11) != 0, cr.GetInt64(12), 0);
+                    cr.GetInt32(11) != 0, cr.GetInt64(12), 0, cr.GetInt32(13));
             }
 
             if (!campaign.Enabled) { error = "该活动已停用"; return false; }
@@ -956,13 +1031,30 @@ public sealed class OpsDatabase
         return list;
     }
 
-    public void GrantPrivilegeCard(string account, int? days, string note)
+    public void GrantPrivilegeCard(string account, int? days, string note, bool additive = false)
     {
         lock (writeLock)
         {
             using var conn = Open();
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             long? exp = days is > 0 ? now + days.Value * 86400L : null;
+            if (additive && days is > 0)
+            {
+                using var sel = conn.CreateCommand();
+                sel.CommandText = "SELECT expires_at FROM privilege_card_accounts WHERE account=$a";
+                sel.Parameters.AddWithValue("$a", account.Trim());
+                using var r = sel.ExecuteReader();
+                if (r.Read())
+                {
+                    if (r.IsDBNull(0)) exp = null; // 已是永久特权保持永久
+                    else
+                    {
+                        long existingExp = r.GetInt64(0);
+                        long baseTime = existingExp > now ? existingExp : now;
+                        exp = baseTime + days.Value * 86400L;
+                    }
+                }
+            }
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO privilege_card_accounts(account,granted_at,expires_at,note) VALUES($a,$now,$exp,$note)
@@ -974,6 +1066,18 @@ public sealed class OpsDatabase
             cmd.Parameters.AddWithValue("$note", note ?? "");
             cmd.ExecuteNonQuery();
         }
+    }
+
+    public string[] GetActivePrivilegeAccountList()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT account FROM privilege_card_accounts WHERE expires_at IS NULL OR expires_at > $now";
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        using var r = cmd.ExecuteReader();
+        var list = new List<string>();
+        while (r.Read()) list.Add(r.GetString(0));
+        return [.. list];
     }
 
     public void RevokePrivilegeCard(string account)
@@ -1150,6 +1254,270 @@ public sealed class OpsDatabase
         var list = new List<AuditLogRow>();
         while (r.Read())
             list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt32(6) != 0));
+        return list;
+    }
+
+    // =========================================================================
+    // Account Login IP Tracking, Mail Templates & History, Activity Schedules
+    // =========================================================================
+    public void RecordAccountLogin(string account, string ip)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO account_login_log(account,last_ip,last_login_at) VALUES($a,$ip,$now)
+                ON CONFLICT(account) DO UPDATE SET last_ip=excluded.last_ip, last_login_at=excluded.last_login_at
+                """;
+            cmd.Parameters.AddWithValue("$a", account.Trim().ToLowerInvariant());
+            cmd.Parameters.AddWithValue("$ip", ip ?? "");
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public Dictionary<string, AccountLoginInfo> GetAccountLoginMap()
+    {
+        using var conn = Open();
+        var map = new Dictionary<string, AccountLoginInfo>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT account, ip, created_at FROM register_ip_log";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                map[r.GetString(0)] = new(r.GetString(0), r.GetString(1), r.GetInt64(2));
+        }
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT account, last_ip, last_login_at FROM account_login_log";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                map[r.GetString(0)] = new(r.GetString(0), r.GetString(1), r.GetInt64(2));
+        }
+        return map;
+    }
+
+    public int CountTodayRegistrations()
+    {
+        var bjToday = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).Date;
+        long startSec = new DateTimeOffset(bjToday, TimeSpan.FromHours(8)).ToUnixTimeSeconds();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM register_ip_log WHERE created_at >= $s";
+        cmd.Parameters.AddWithValue("$s", startSec);
+        return checked((int)(long)cmd.ExecuteScalar()!);
+    }
+
+    public List<MailTemplateRow> ListMailTemplates()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id,name,title,body,gold,items_json,created_at FROM mail_templates ORDER BY id DESC LIMIT 100";
+        using var r = cmd.ExecuteReader();
+        var list = new List<MailTemplateRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), checked((uint)r.GetInt64(4)), r.GetString(5), r.GetInt64(6)));
+        return list;
+    }
+
+    public long SaveMailTemplate(string name, string title, string body, uint gold, string itemsJson)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO mail_templates(name,title,body,gold,items_json,created_at) VALUES($n,$t,$b,$g,$ij,$now); SELECT last_insert_rowid();";
+            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.Parameters.AddWithValue("$t", title ?? "");
+            cmd.Parameters.AddWithValue("$b", body ?? "");
+            cmd.Parameters.AddWithValue("$g", (long)gold);
+            cmd.Parameters.AddWithValue("$ij", string.IsNullOrWhiteSpace(itemsJson) ? "[]" : itemsJson);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public void DeleteMailTemplate(long id)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM mail_templates WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RecordMailHistory(string op, string targetDesc, string title, string body, uint gold, string itemsJson, string status)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO mail_send_history(operator,target_desc,title,body,gold,items_json,status,created_at) VALUES($o,$td,$t,$b,$g,$ij,$s,$now)";
+            cmd.Parameters.AddWithValue("$o", op);
+            cmd.Parameters.AddWithValue("$td", targetDesc);
+            cmd.Parameters.AddWithValue("$t", title ?? "");
+            cmd.Parameters.AddWithValue("$b", body ?? "");
+            cmd.Parameters.AddWithValue("$g", (long)gold);
+            cmd.Parameters.AddWithValue("$ij", string.IsNullOrWhiteSpace(itemsJson) ? "[]" : itemsJson);
+            cmd.Parameters.AddWithValue("$s", status);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<MailHistoryRow> ListMailHistory(int limit = 150)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id,operator,target_desc,title,body,gold,items_json,status,created_at FROM mail_send_history ORDER BY id DESC LIMIT $lim";
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 500));
+        using var r = cmd.ExecuteReader();
+        var list = new List<MailHistoryRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), checked((uint)r.GetInt64(5)), r.GetString(6), r.GetString(7), r.GetInt64(8)));
+        return list;
+    }
+
+    public List<ActivityScheduleRow> ListActivitySchedules()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id,name,activity_type,mode,start_at,end_at,weekdays_json,daily_time,eligibility,
+                   mail_title,mail_body,gold,items_json,params_json,enabled,state,last_run_at,created_at
+            FROM activity_schedules ORDER BY id DESC
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<ActivityScheduleRow>();
+        while (r.Read())
+        {
+            list.Add(new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4), r.GetInt64(5),
+                r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9), r.GetString(10),
+                checked((uint)r.GetInt64(11)), r.GetString(12), r.GetString(13), r.GetInt32(14) != 0,
+                r.GetString(15), r.IsDBNull(16) ? null : r.GetInt64(16), r.GetInt64(17)));
+        }
+        return list;
+    }
+
+    public long UpsertActivitySchedule(long? id, string name, string activityType, string mode, long startAt, long endAt,
+        string weekdaysJson, string dailyTime, string eligibility, string mailTitle, string mailBody,
+        uint gold, string itemsJson, string paramsJson, bool enabled)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using var cmd = conn.CreateCommand();
+            if (id is > 0)
+            {
+                cmd.CommandText = """
+                    UPDATE activity_schedules SET name=$n, activity_type=$at, mode=$m, start_at=$sa, end_at=$ea,
+                        weekdays_json=$wj, daily_time=$dt, eligibility=$el, mail_title=$mt, mail_body=$mb,
+                        gold=$g, items_json=$ij, params_json=$pj, enabled=$en, state=$st
+                    WHERE id=$id
+                    """;
+                cmd.Parameters.AddWithValue("$id", id.Value);
+            }
+            else
+            {
+                cmd.CommandText = """
+                    INSERT INTO activity_schedules(name,activity_type,mode,start_at,end_at,weekdays_json,daily_time,eligibility,mail_title,mail_body,gold,items_json,params_json,enabled,state,created_at)
+                    VALUES($n,$at,$m,$sa,$ea,$wj,$dt,$el,$mt,$mb,$g,$ij,$pj,$en,$st,$now);
+                    SELECT last_insert_rowid();
+                    """;
+                cmd.Parameters.AddWithValue("$now", now);
+            }
+            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.Parameters.AddWithValue("$at", activityType);
+            cmd.Parameters.AddWithValue("$m", mode);
+            cmd.Parameters.AddWithValue("$sa", startAt);
+            cmd.Parameters.AddWithValue("$ea", endAt);
+            cmd.Parameters.AddWithValue("$wj", string.IsNullOrWhiteSpace(weekdaysJson) ? "[]" : weekdaysJson);
+            cmd.Parameters.AddWithValue("$dt", dailyTime ?? "20:00");
+            cmd.Parameters.AddWithValue("$el", eligibility ?? "per_char_daily_online");
+            cmd.Parameters.AddWithValue("$mt", mailTitle ?? "每日在线奖励");
+            cmd.Parameters.AddWithValue("$mb", mailBody ?? "");
+            cmd.Parameters.AddWithValue("$g", (long)gold);
+            cmd.Parameters.AddWithValue("$ij", string.IsNullOrWhiteSpace(itemsJson) ? "[]" : itemsJson);
+            cmd.Parameters.AddWithValue("$pj", string.IsNullOrWhiteSpace(paramsJson) ? "{}" : paramsJson);
+            cmd.Parameters.AddWithValue("$en", enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$st", enabled ? "pending" : "disabled");
+            if (id is > 0) { cmd.ExecuteNonQuery(); return id.Value; }
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public void ToggleActivitySchedule(long id, bool enabled)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE activity_schedules SET enabled=$e, state=$s WHERE id=$id";
+            cmd.Parameters.AddWithValue("$e", enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$s", enabled ? "pending" : "disabled");
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void DeleteActivitySchedule(long id)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM activity_schedules WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void MarkActivityState(long id, string state, long? lastRunAt)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE activity_schedules SET state=$s, last_run_at=$lr WHERE id=$id";
+            cmd.Parameters.AddWithValue("$s", state);
+            cmd.Parameters.AddWithValue("$lr", (object?)lastRunAt ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RecordActivityRun(long scheduleId, string scheduleName, string activityType, string summary, bool ok)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO activity_runs(schedule_id,schedule_name,activity_type,summary,ok,created_at) VALUES($sid,$sn,$at,$sum,$ok,$now)";
+            cmd.Parameters.AddWithValue("$sid", scheduleId);
+            cmd.Parameters.AddWithValue("$sn", scheduleName);
+            cmd.Parameters.AddWithValue("$at", activityType);
+            cmd.Parameters.AddWithValue("$sum", summary);
+            cmd.Parameters.AddWithValue("$ok", ok ? 1 : 0);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<ActivityRunRow> ListActivityRuns(int limit = 150)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id,schedule_id,schedule_name,activity_type,summary,ok,created_at FROM activity_runs ORDER BY id DESC LIMIT $lim";
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 500));
+        using var r = cmd.ExecuteReader();
+        var list = new List<ActivityRunRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetInt32(5) != 0, r.GetInt64(6)));
         return list;
     }
 }

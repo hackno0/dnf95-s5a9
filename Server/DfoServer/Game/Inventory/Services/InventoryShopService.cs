@@ -1,6 +1,7 @@
 using DfoServer.Game.Characters;
 using DfoServer.Game.Currency;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Settings;
 using DfoServer.GameWorld.Items;
 using DfoServer.Game.Events;
 using DfoServer.Game.Strongway2019;
@@ -10,7 +11,7 @@ using System.Collections.Immutable;
 namespace DfoServer.Game.Inventory.Services;
 
 internal sealed class InventoryShopService(ItemCatalog catalog, NpcShopCatalog shops, GoldLimitCatalog goldLimits, EpicPieceCatalog pieces, TimeProvider? clock = null,
-    ServerItemUsageCatalog? serverItems = null, bool epicRoadAvailable = false)
+    ServerItemUsageCatalog? serverItems = null, bool epicRoadAvailable = false, OpsRulesSettings? opsRules = null)
 {
     public TimeProvider Clock { get; } = clock ?? TimeProvider.System;
     public bool EpicRoadAvailable { get; } = epicRoadAvailable;
@@ -190,7 +191,9 @@ internal sealed class InventoryShopService(ItemCatalog catalog, NpcShopCatalog s
     public InventoryResult Sell(Character character, SellItemRequest request)
     {
         var before = character.Inventory;
-        if (request.Position.List is not (InventoryListType.Main or InventoryListType.Pet or InventoryListType.GuildMedal or InventoryListType.Talisman or InventoryListType.PersonalCargo or InventoryListType.Equipment))
+        bool allowAvatarSell = opsRules is not null && opsRules.Current.ServerSettings.NpcAvatarSell;
+        if (request.Position.List is not (InventoryListType.Main or InventoryListType.Pet or InventoryListType.GuildMedal or InventoryListType.Talisman or InventoryListType.PersonalCargo or InventoryListType.Equipment)
+            && !(allowAvatarSell && request.Position.List == InventoryListType.Avatar))
             return InventoryResult.Reject();
         // 晶块槽是账号钱包的投影，没有可供删除或解锁的实体 UID。
         if (request.Position.List == InventoryListType.Main)
@@ -200,19 +203,30 @@ internal sealed class InventoryShopService(ItemCatalog catalog, NpcShopCatalog s
         var source = before.Find(request.Position);
         if (source is null || source.Core.EquipmentLockId != 0)
             return InventoryResult.Reject(0xd6);
-        if (!shops.CanSell(source.Core.ItemId))
+        var template = catalog.Get(source.Core.ItemId);
+        bool sellingBagAvatar = allowAvatarSell && template.Kind == ItemKind.Avatar && request.Position.List == InventoryListType.Avatar;
+        if (!sellingBagAvatar && !shops.CanSell(source.Core.ItemId))
             return InventoryResult.Reject();
         var now = Clock.GetUtcNow();
         if (source.IsExpired(now.ToUnixTimeSeconds()))
             return InventoryResult.Reject();
         int count = InventoryStackRuleService.NormalizeMoveCount(source.Core, request.Count);
-        var template = catalog.Get(source.Core.ItemId);
-        // 时装穿戴后位于 Equipment，不能只靠容器排除；宠物蛋和成宠仍按原事务出售。
-        if (template.Kind == ItemKind.Avatar || template.PvpFreeEquipment || source.Core.IsRental)
+        // 时装穿戴后位于 Equipment，不能出售；开启 NpcAvatarSell 时允许出售装扮栏内未锁未过期的时装（1 金币）。
+        if ((template.Kind == ItemKind.Avatar && !sellingBagAvatar) || template.PvpFreeEquipment || source.Core.IsRental)
             return InventoryResult.Reject();
+        // 开启/关闭允许售卖宠物开关：禁止售卖出战宠物（Equipment），背包宠物售价至少 1 金币。
+        if (template.Kind == ItemKind.Creature)
+        {
+            if (request.Position.List == InventoryListType.Equipment)
+                return InventoryResult.Reject();
+            if (opsRules is not null && !opsRules.Current.ServerSettings.NpcPetSell)
+                return InventoryResult.Reject();
+        }
         // 交易商人按名册收购价结算；名册只列兑换/特殊交易或不在名册内的商品沿用模板价。
         int price = shops.TradingSellGold(request.NpcContext, source.Core.ItemId)
             ?? template.ShopPrice.GetSellGold(source.Core.Durability, template.Durability);
+        if (sellingBagAvatar || (opsRules is not null && opsRules.Current.ServerSettings.NpcPetSell && template.Kind == ItemKind.Creature))
+            price = Math.Max(1, price);
         long gold = (long)before.Gold + (long)price * count;
         if (gold > int.MaxValue || gold > new CurrencyService(goldLimits).CarryLimit(character))
             return InventoryResult.Reject(22) with { RejectReason = "gold_carry_limit" };

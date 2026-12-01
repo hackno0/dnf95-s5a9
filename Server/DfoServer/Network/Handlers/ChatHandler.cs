@@ -40,7 +40,8 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
     PromotionPageProjection? promotionPage = null,
     DfoServer.GameWorld.Characters.SkillLearningCatalog? learning = null,
     Func<GameSession, bool>? isChatBlocked = null,
-    DfoServer.GameWorld.Items.NpcShopCatalog? helperShops = null) : IGameCommandModule
+    DfoServer.GameWorld.Items.NpcShopCatalog? helperShops = null,
+    Func<string, string, string, Task<string?>>? opsChatCommand = null) : IGameCommandModule
 {
 #if DEBUG
     internal Func<GameConnectionContext, Task>? DebugDungeonKill { get; init; }
@@ -231,6 +232,20 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
             return CommandResult.Handled;
         }
 
+        // 游戏内福利指令（仅普通频道，不广播）：/cdk <码>、/特权、/新手礼、/深渊榜、/战力榜、/帮助
+        if (opsChatCommand is not null && send.Type == (byte)ChatRequestType.Normal && send.TargetName is null && IsOpsWelfareCommand(send.Text))
+        {
+            var ch = context.Session.OnlineCharacter();
+            if (ch is not null)
+            {
+                string reply = await opsChatCommand(ch.Account, ch.Name, send.Text.Trim()) ?? "指令暂不可用，请稍后重试。";
+                var noticeBody = ServerNoticePackets.Build("轮回助手", reply, out _);
+                await context.Notify(NotiPacketType.AAS_TIPS, noticeBody, "ops_welfare_command");
+                log.Write("ops_welfare_command", new { Connection = context.Id, ch.Account, ch.Name, Command = Clip(send.Text) });
+            }
+            return CommandResult.Handled;
+        }
+
         // 其余普通/公会/悄悄话与喇叭完全保留原投递与扣减路径。
         if (emoticons is not null && send.Text.Contains('\x1e'))
             send = send with { Text = context.Session.PrepareChatEmoticons(emoticons, send.Text) };
@@ -414,6 +429,19 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
     /// 接入时读取真实状态（而不是在聊天 handler 里另建一套状态），并保持"拒绝也要记录原因"的约定。
     /// </summary>
     static bool IsChatBlocked(GameSession session) => false;
+
+    static bool IsOpsWelfareCommand(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string t = text.Trim();
+        return t.StartsWith("/cdk ", StringComparison.OrdinalIgnoreCase) ||
+               t.Equals("/cdk", StringComparison.OrdinalIgnoreCase) ||
+               t.Equals("/特权", StringComparison.Ordinal) ||
+               t.Equals("/新手礼", StringComparison.Ordinal) ||
+               t.Equals("/深渊榜", StringComparison.Ordinal) ||
+               t.Equals("/战力榜", StringComparison.Ordinal) ||
+               t.Equals("/帮助", StringComparison.Ordinal);
+    }
 
     static string Clip(string text) => text.Length <= LogTextLimit ? text : text[..LogTextLimit] + "...";
 }

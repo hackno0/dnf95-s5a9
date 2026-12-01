@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -19,7 +20,9 @@ builder.Services.AddSingleton<ServerProcessManager>();
 builder.Services.AddSingleton<CatalogIconService>();
 builder.Services.AddSingleton<UpdateManifestService>();
 builder.Services.AddSingleton<SqliteBackupService>();
+builder.Services.AddSingleton<ActivitySchedulerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SqliteBackupService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ActivitySchedulerService>());
 builder.Services.AddHostedService<AbyssSyncService>();
 
 var app = builder.Build();
@@ -330,8 +333,8 @@ app.MapPost("/api/admin/cdks", (HttpContext ctx, CreateCdkReq req) =>
     string itemsJson = JsonSerializer.Serialize(req.Items ?? [], OpsControlOptions.Json);
     var (campId, codes) = db.CreateCampaign(req.Name ?? "福利活动", req.Mode ?? "word_code", req.WordCode,
         req.GenerateCount <= 0 ? 10 : req.GenerateCount, req.MaxPerAccount <= 0 ? 1 : req.MaxPerAccount,
-        req.MaxTotal, req.ExpiresAt, req.Gold, req.Cera, req.TokenCera, itemsJson);
-    db.AppendAudit((string)ctx.Items["admin"]!, "create-cdk", campId.ToString(), $"{req.Name} ({req.Mode}, codes={codes.Count})", true);
+        req.MaxTotal, req.ExpiresAt, req.Gold, req.Cera, req.TokenCera, itemsJson, Math.Max(0, req.PrivilegeDays));
+    db.AppendAudit((string)ctx.Items["admin"]!, "create-cdk", campId.ToString(), $"{req.Name} ({req.Mode}, codes={codes.Count}, privDays={req.PrivilegeDays})", true);
     return Results.Json(new { ok = true, campaignId = campId, codes });
 });
 app.MapGet("/api/admin/cdks/{id:long}/codes", (long id) => Results.Json(new { ok = true, codes = db.ListCampaignCodes(id) }));
@@ -364,21 +367,228 @@ app.MapPost("/api/admin/bans/{id:long}/revoke", (HttpContext ctx, long id) =>
 });
 
 app.MapGet("/api/admin/privilege", () => Results.Json(new { ok = true, accounts = db.ListPrivilegeAccounts() }));
-app.MapPost("/api/admin/privilege/grant", (HttpContext ctx, GrantPrivilegeReq req) =>
+app.MapPost("/api/admin/privilege/grant", async (HttpContext ctx, GrantPrivilegeReq req, ActivitySchedulerService sched, CancellationToken ct) =>
 {
     db.GrantPrivilegeCard(req.Account ?? "", req.Days, req.Note ?? "");
+    await sched.SyncPrivilegeAccountsNowAsync(ct);
     db.AppendAudit((string)ctx.Items["admin"]!, "grant-privilege", req.Account ?? "", $"days={req.Days?.ToString() ?? "perm"}", true);
     return Results.Json(new { ok = true });
 });
-app.MapPost("/api/admin/privilege/revoke", (HttpContext ctx, RevokePrivilegeReq req) =>
+app.MapPost("/api/admin/privilege/revoke", async (HttpContext ctx, RevokePrivilegeReq req, ActivitySchedulerService sched, CancellationToken ct) =>
 {
     db.RevokePrivilegeCard(req.Account ?? "");
+    await sched.SyncPrivilegeAccountsNowAsync(ct);
     db.AppendAudit((string)ctx.Items["admin"]!, "revoke-privilege", req.Account ?? "", "revoked", true);
     return Results.Json(new { ok = true });
 });
 
 app.MapGet("/api/admin/abyss-ranking", (string? week) =>
     Results.Json(new { ok = true, weeks = db.ListAbyssWeeks(), currentWeek = week ?? OpsDatabase.CurrentIsoWeekUtc8(), rows = db.QueryAbyssRanking(week, 100) }));
+
+app.MapGet("/api/admin/power-ranking", async (DfoGmProxy proxy, int? limit, CancellationToken ct) =>
+{
+    var (_, status, body) = await proxy.GetRawAsync($"/api/rankings/power?limit={Math.Clamp(limit ?? 100, 1, 200)}", ct);
+    return RawJson(status, body);
+});
+
+// =========================================================================
+// 4B. GM v50 完整工作台扩展接口（账号同屏工作台、多附件邮件、活动排期、副本核查、全服删档）
+// =========================================================================
+app.MapGet("/api/admin/gm-accounts-workspace", async (DfoGmProxy proxy, CancellationToken ct) =>
+{
+    using var acctDoc = await proxy.GetJsonAsync("/api/accounts-detail", ct);
+    using var charDoc = await proxy.GetJsonAsync("/api/characters-all", ct);
+    using var onlineDoc = await proxy.GetJsonAsync("/api/online", ct);
+
+    var loginMap = db.GetAccountLoginMap();
+    var activeBans = db.ListBans(activeOnly: true).Where(b => b.TargetType == "account")
+        .Select(b => b.TargetValue).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var privSet = db.GetActivePrivilegeAccountList().ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    var accounts = new List<object>();
+    var ipCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    if (acctDoc is not null && acctDoc.RootElement.ValueKind == JsonValueKind.Array)
+    {
+        foreach (var el in acctDoc.RootElement.EnumerateArray())
+        {
+            string acct = el.GetProperty("account").GetString() ?? "";
+            string ip = loginMap.TryGetValue(acct, out var li) ? li.LastIp : "";
+            if (!string.IsNullOrEmpty(ip)) ipCounts[ip] = ipCounts.GetValueOrDefault(ip) + 1;
+        }
+        foreach (var el in acctDoc.RootElement.EnumerateArray())
+        {
+            string acct = el.GetProperty("account").GetString() ?? "";
+            loginMap.TryGetValue(acct, out var li);
+            string ip = li?.LastIp ?? "";
+            accounts.Add(new
+            {
+                account = acct,
+                disabled = el.GetProperty("disabled").GetBoolean(),
+                revision = el.GetProperty("revision").GetInt64(),
+                characters = el.GetProperty("characters").GetInt32(),
+                cera = el.GetProperty("cera").GetInt32(),
+                tokenCera = el.GetProperty("tokenCera").GetInt32(),
+                online = el.GetProperty("online").GetBoolean(),
+                lastIp = ip,
+                lastLoginAt = li?.LastLoginAt ?? 0,
+                sameIpCount = string.IsNullOrEmpty(ip) ? 0 : ipCounts.GetValueOrDefault(ip),
+                banned = activeBans.Contains(acct),
+                hasPrivilege = privSet.Contains(acct)
+            });
+        }
+    }
+
+    JsonElement charactersEl = charDoc is not null ? charDoc.RootElement.Clone() : JsonSerializer.SerializeToElement(Array.Empty<object>());
+    int onlineCount = onlineDoc is not null && onlineDoc.RootElement.ValueKind == JsonValueKind.Array ? onlineDoc.RootElement.GetArrayLength() : 0;
+    int totalChars = charactersEl.ValueKind == JsonValueKind.Array ? charactersEl.GetArrayLength() : 0;
+
+    return Results.Json(new
+    {
+        ok = true,
+        stats = new
+        {
+            todayRegistrations = db.CountTodayRegistrations(),
+            onlineAccounts = onlineCount,
+            totalAccounts = accounts.Count,
+            totalCharacters = totalChars
+        },
+        accounts,
+        characters = charactersEl
+    });
+});
+
+app.MapPost("/api/admin/mail/batch", async (HttpContext ctx, AdminBatchMailReq req, DfoGmProxy proxy, CancellationToken ct) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var items = req.Items ?? [];
+    if (items.Length > 20) return Results.Json(new { ok = false, error = "单次最多 20 件附件" }, statusCode: 400);
+    if (req.Gold == 0 && items.Length == 0) return Results.Json(new { ok = false, error = "请至少填写金币或添加 1 件附件" }, statusCode: 400);
+
+    var targets = req.Targets ?? [];
+    if (!req.OnlineOnly && targets.Length == 0)
+        return Results.Json(new { ok = false, error = "请至少选择 1 个目标角色或勾选发在线玩家" }, statusCode: 400);
+
+    string itemsJson = JsonSerializer.Serialize(items, OpsControlOptions.Json);
+    string title = string.IsNullOrWhiteSpace(req.Title) ? "管理员礼物" : req.Title.Trim();
+    string body = string.IsNullOrWhiteSpace(req.Body) ? "你好勇士，这是为你准备的礼物，祝你游戏愉快！" : req.Body.Trim();
+
+    if (req.OnlineOnly)
+    {
+        var (ok, detail) = await proxy.PostJsonAsync("/api/mail/batch", new { onlineOnly = true, title, body, gold = req.Gold, items, confirm = true }, ct);
+        db.RecordMailHistory(admin, "全部在线角色", title, body, req.Gold, itemsJson, ok ? "OK" : detail);
+        db.AppendAudit(admin, "mail-batch-online", "online/*", $"gold={req.Gold}, items={items.Length}, {detail}", ok);
+        return Results.Json(new { ok, message = ok ? "已向全部在线玩家发送邮件！" : detail, detail });
+    }
+
+    int okCount = 0;
+    var errs = new List<string>();
+    foreach (var t in targets)
+    {
+        var (ok, detail) = await proxy.PostJsonAsync("/api/mail/batch", new
+        {
+            account = t.Account,
+            name = t.Name,
+            onlineOnly = false,
+            title,
+            body,
+            gold = req.Gold,
+            items,
+            confirm = true
+        }, ct);
+        if (ok) okCount++;
+        else errs.Add($"{t.Account}/{t.Name}: {detail}");
+    }
+    string targetSummary = targets.Length == 1 ? $"{targets[0].Account}/{targets[0].Name}" : $"{targets.Length} 个选中角色";
+    bool allOk = errs.Count == 0;
+    db.RecordMailHistory(admin, targetSummary, title, body, req.Gold, itemsJson, allOk ? $"OK ({okCount}/{targets.Length})" : string.Join("; ", errs));
+    db.AppendAudit(admin, "mail-batch", targetSummary, $"ok={okCount}/{targets.Length}, gold={req.Gold}, items={items.Length}", allOk);
+    return Results.Json(new { ok = okCount > 0, sent = okCount, total = targets.Length, errors = errs, message = allOk ? $"成功向 {okCount} 个角色发送邮件！" : $"成功 {okCount}/{targets.Length}，失败: {string.Join("; ", errs)}" });
+});
+
+app.MapGet("/api/admin/mail-templates", () => Results.Json(new { ok = true, templates = db.ListMailTemplates() }));
+app.MapPost("/api/admin/mail-templates", (HttpContext ctx, SaveMailTemplateReq req) =>
+{
+    string itemsJson = JsonSerializer.Serialize(req.Items ?? [], OpsControlOptions.Json);
+    long id = db.SaveMailTemplate(req.Name ?? "未命名模板", req.Title ?? "管理员礼物", req.Body ?? "", req.Gold, itemsJson);
+    db.AppendAudit((string)ctx.Items["admin"]!, "save-mail-template", id.ToString(), req.Name ?? "", true);
+    return Results.Json(new { ok = true, id });
+});
+app.MapDelete("/api/admin/mail-templates/{id:long}", (HttpContext ctx, long id) =>
+{
+    db.DeleteMailTemplate(id);
+    db.AppendAudit((string)ctx.Items["admin"]!, "delete-mail-template", id.ToString(), "deleted", true);
+    return Results.Json(new { ok = true });
+});
+app.MapGet("/api/admin/mail-history", (int? limit) => Results.Json(new { ok = true, rows = db.ListMailHistory(limit ?? 150) }));
+
+app.MapGet("/api/admin/activities", () => Results.Json(new { ok = true, schedules = db.ListActivitySchedules(), runs = db.ListActivityRuns(100) }));
+app.MapPost("/api/admin/activities", (HttpContext ctx, UpsertActivityReq req) =>
+{
+    string weekdaysJson = JsonSerializer.Serialize(req.Weekdays ?? [0, 1, 2, 3, 4, 5, 6]);
+    string itemsJson = JsonSerializer.Serialize(req.Items ?? [], OpsControlOptions.Json);
+    string paramsJson = req.Params is { } p ? p.GetRawText() : "{}";
+    long id = db.UpsertActivitySchedule(req.Id, req.Name ?? "定时活动", req.ActivityType ?? "daily_online_mail",
+        req.Mode ?? "range", req.StartAt, req.EndAt, weekdaysJson, req.DailyTime ?? "20:00",
+        req.Eligibility ?? "per_char_daily_online", req.MailTitle ?? "每日在线奖励", req.MailBody ?? "感谢您的支持，祝您游戏愉快！",
+        req.Gold, itemsJson, paramsJson, req.Enabled);
+    db.AppendAudit((string)ctx.Items["admin"]!, "save-activity", id.ToString(), $"{req.Name} ({req.ActivityType})", true);
+    return Results.Json(new { ok = true, id });
+});
+app.MapPost("/api/admin/activities/{id:long}/toggle", (HttpContext ctx, long id, ToggleReq req) =>
+{
+    db.ToggleActivitySchedule(id, !req.Disabled);
+    db.AppendAudit((string)ctx.Items["admin"]!, "toggle-activity", id.ToString(), $"enabled={!req.Disabled}", true);
+    return Results.Json(new { ok = true });
+});
+app.MapDelete("/api/admin/activities/{id:long}", (HttpContext ctx, long id) =>
+{
+    db.DeleteActivitySchedule(id);
+    db.AppendAudit((string)ctx.Items["admin"]!, "delete-activity", id.ToString(), "deleted", true);
+    return Results.Json(new { ok = true });
+});
+app.MapGet("/api/admin/activity-runs", (int? limit) => Results.Json(new { ok = true, rows = db.ListActivityRuns(limit ?? 150) }));
+
+app.MapGet("/api/admin/fast-clear-audit", (ServerProcessManager pm, int? limit) =>
+    Results.Json(new { ok = true, minClearMs = options.MinClearMs, fastClearAction = options.FastClearAction, lines = pm.ReadFastClearAnomalies(Math.Clamp(limit ?? 200, 10, 500)) }));
+app.MapPost("/api/admin/fast-clear-settings", (HttpContext ctx, FastClearSettingsReq req) =>
+{
+    options.MinClearMs = Math.Clamp(req.MinClearMs, 0, 600000);
+    options.FastClearAction = req.FastClearAction is "Reject" ? "Reject" : "Audit";
+    options.Save(configPath);
+    db.AppendAudit((string)ctx.Items["admin"]!, "fast-clear-settings", "-", $"minClearMs={options.MinClearMs}, action={options.FastClearAction}", true);
+    return Results.Json(new { ok = true, minClearMs = options.MinClearMs, fastClearAction = options.FastClearAction, message = "副本核查参数已保存（重启 DfoServer 生效）" });
+});
+
+app.MapGet("/api/admin/display-mode", (ServerProcessManager pm) =>
+    Results.Json(new { ok = true, mode = pm.GetCurrentDisplayMode() }));
+app.MapPost("/api/admin/display-mode", (HttpContext ctx, DisplayModeReq req, ServerProcessManager pm) =>
+{
+    var (ok, msg) = pm.SwitchDisplayMode(req.Mode ?? "wide");
+    db.AppendAudit((string)ctx.Items["admin"]!, "switch-display-mode", req.Mode ?? "", msg, ok);
+    return Results.Json(new { ok, message = msg, mode = pm.GetCurrentDisplayMode() });
+});
+
+app.MapPost("/api/admin/wipe-server", async (HttpContext ctx, WipeServerReq req, ServerProcessManager pm, SqliteBackupService bk) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    if (!string.Equals(req.ConfirmPhrase?.Trim(), "确认删档", StringComparison.Ordinal))
+        return Results.Json(new { ok = false, error = "请输入精确确认口令：确认删档" }, statusCode: 400);
+    var (bkOk, bkMsg, bkFile) = bk.RunHotBackupNow("pre_wipe");
+    if (!bkOk) return Results.Json(new { ok = false, error = "删档前自动备份失败，已中止删档: " + bkMsg }, statusCode: 500);
+
+    if (pm.IsManagedRunning) await pm.StopGracefulAsync();
+    string gameDb = Path.Combine(Path.GetFullPath(options.GameDataDir), "game.db");
+    if (File.Exists(gameDb))
+    {
+        string stamp = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("yyyyMMdd_HHmmss");
+        File.Move(gameDb, Path.Combine(Path.GetFullPath(options.GameDataDir), $"game.wiped_{stamp}.db"));
+        foreach (string ext in new[] { "-wal", "-shm" })
+            if (File.Exists(gameDb + ext)) File.Delete(gameDb + ext);
+    }
+    var (startOk, startMsg) = pm.Start();
+    db.AppendAudit(admin, "wipe-server", "game.db", $"backup={bkFile}, restart={startOk}", startOk);
+    return Results.Json(new { ok = startOk, backupFile = bkFile, message = $"已完成删档前热备（{bkFile}）并重建全新存档！{startMsg}" });
+});
 
 app.MapGet("/api/admin/updates", (UpdateManifestService upd) => Results.Json(new { ok = true, manifest = upd.Current }));
 app.MapPost("/api/admin/updates/refresh", (HttpContext ctx, UpdateManifestService upd) =>
@@ -487,6 +697,8 @@ app.MapPost("/api/public/login", async (HttpContext ctx, PublicLoginReq req, Dfo
         return Results.Json(new { ok = false, error = verifyDetail }, statusCode: code);
     }
 
+    db.RecordAccountLogin(acct, ip);
+
     // 获取该账号角色列表供登录器福利/CDK/特权领取使用
     var chars = new List<string>();
     using var charDoc = await proxy.GetJsonAsync($"/api/accounts/{Uri.EscapeDataString(acct)}/characters", ct);
@@ -513,7 +725,117 @@ app.MapPost("/api/public/login", async (HttpContext ctx, PublicLoginReq req, Dfo
     });
 });
 
-app.MapPost("/api/public/redeem", async (HttpContext ctx, PublicRedeemReq req, DfoGmProxy proxy, CancellationToken ct) =>
+async Task<(bool Ok, string Message)> ExecuteRedeemCdkCoreAsync(
+    string acct, string chName, string code, DfoGmProxy proxy, ActivitySchedulerService sched, CancellationToken ct)
+{
+    if (!db.TryReserveRedemption(code, acct, chName, out var campaign, out long redemptionId, out string err) || campaign is null)
+        return (false, err);
+
+    var errors = new List<string>();
+    var summary = new List<string>();
+    if (campaign.PrivilegeDays > 0)
+    {
+        db.GrantPrivilegeCard(acct, campaign.PrivilegeDays, $"CDK兑换[{campaign.Name}]", additive: true);
+        await sched.SyncPrivilegeAccountsNowAsync(ct);
+        summary.Add($"特权卡 +{campaign.PrivilegeDays} 天");
+    }
+    if (campaign.Gold > 0)
+    {
+        var (ok, d) = await proxy.MailGoldAsync(acct, chName, campaign.Gold, $"CDK兑换[{campaign.Name}]", ct);
+        if (!ok) errors.Add("金币:" + d); else summary.Add($"金币 {campaign.Gold:N0}");
+    }
+    if (campaign.Cera > 0)
+    {
+        var (ok, d) = await proxy.AddCurrencyAsync(acct, chName, "cera", campaign.Cera, ct);
+        if (!ok) errors.Add("点券:" + d); else summary.Add($"点券 {campaign.Cera:N0}");
+    }
+    if (campaign.TokenCera > 0)
+    {
+        var (ok, d) = await proxy.AddCurrencyAsync(acct, chName, "token-cera", campaign.TokenCera, ct);
+        if (!ok) errors.Add("代币券:" + d); else summary.Add($"代币券 {campaign.TokenCera:N0}");
+    }
+    try
+    {
+        var items = JsonSerializer.Deserialize<CdkItemSpec[]>(campaign.ItemsJson, OpsControlOptions.Json) ?? [];
+        int itemOk = 0;
+        foreach (var item in items)
+        {
+            if (item.ItemId <= 0 || item.Count <= 0) continue;
+            var (ok, d) = await proxy.MailItemAsync(acct, chName, item.ItemId, item.Count, item.Upgrade, item.Refine, ct);
+            if (!ok) errors.Add($"道具{item.ItemId}:" + d); else itemOk++;
+        }
+        if (itemOk > 0) summary.Add($"道具 {itemOk} 项");
+    }
+    catch (Exception ex) { errors.Add("道具解析:" + ex.Message); }
+
+    bool allOk = errors.Count == 0;
+    db.UpdateRedemptionStatus(redemptionId, allOk ? "delivered" : "partial_failed", allOk ? "OK" : string.Join("; ", errors));
+    return allOk
+        ? (true, $"兑换成功！已发往【{chName}】：{(summary.Count > 0 ? string.Join(" + ", summary) : "活动奖励")}")
+        : (false, "部分发放异常: " + string.Join("; ", errors));
+}
+
+async Task<(bool Ok, string Message)> ExecuteClaimRegisterBonusCoreAsync(string acct, string chName, DfoGmProxy proxy, CancellationToken ct)
+{
+    var bonus = db.GetRegisterBonus(acct);
+    if (bonus is null || bonus.Value.Status != "pending")
+        return (false, "无待领取的新手注册礼或已领取");
+
+    string curKey = bonus.Value.Currency is "token_cera" or "token-cera" ? "token-cera" : "cera";
+    var (ok, detail) = await proxy.AddCurrencyAsync(acct, chName, curKey, bonus.Value.Points, ct);
+    if (!ok) return (false, "发放失败（请先确保该角色已创建）: " + detail);
+
+    db.TryMarkRegisterBonusGranted(acct, chName);
+    return (true, $"成功领取 {bonus.Value.Points} {(curKey == "cera" ? "点券" : "代币券")} 注册新手礼！");
+}
+
+async Task<(bool Ok, string Message)> ExecuteClaimPrivilegeCoreAsync(string acct, string chName, DfoGmProxy proxy, CancellationToken ct)
+{
+    if (!db.HasActivePrivilegeCard(acct))
+        return (false, "当前账号未开通特权卡（可通过 GM 后台或特权 CDK 开通）");
+    if (db.HasClaimedPrivilegeToday(acct))
+        return (false, "本账号今日（06:00 刷新）已领取过特权每日福利");
+
+    bool enabled = true;
+    uint dailyGold = 5_000_000;
+    int dailyCera = 5000;
+    int dailyTokens = 0;
+    var dailyItems = new List<(int ItemId, int Qty)> { (2683400, 5), (2682582, 30), (3326, 100), (15, 5), (1, 10) };
+    using (var cfg = await proxy.GetJsonAsync("/api/configurations/ops-rules", ct))
+    {
+        if (cfg is not null && cfg.RootElement.TryGetProperty("data", out var data) &&
+            data.TryGetProperty("configuration", out var conf) &&
+            conf.TryGetProperty("privilegeCard", out var pc))
+        {
+            if (pc.TryGetProperty("enabled", out var en)) enabled = en.GetBoolean();
+            if (pc.TryGetProperty("dailyGold", out var g)) dailyGold = g.GetUInt32();
+            if (pc.TryGetProperty("dailyCera", out var c)) dailyCera = c.GetInt32();
+            if (pc.TryGetProperty("dailyTokens", out var tk)) dailyTokens = tk.GetInt32();
+            if (pc.TryGetProperty("dailyRewards", out var rw) && rw.ValueKind == JsonValueKind.Array && rw.GetArrayLength() > 0)
+            {
+                dailyItems.Clear();
+                foreach (var el in rw.EnumerateArray())
+                    dailyItems.Add((el.GetProperty("itemId").GetInt32(), el.GetProperty("quantity").GetInt32()));
+            }
+        }
+    }
+    if (!enabled)
+        return (false, "特权卡领取功能当前已暂停（有效期仍正常计时）");
+
+    string itemsJson = JsonSerializer.Serialize(dailyItems.Select(x => new { itemId = x.ItemId, quantity = x.Qty }));
+    if (!db.TryReservePrivilegeDailyClaim(acct, chName, dailyGold, dailyCera, itemsJson))
+        return (false, "今日特权福利已领取，不可重复领取");
+
+    if (dailyGold > 0) await proxy.MailGoldAsync(acct, chName, dailyGold, "账号特权每日金币福利", ct);
+    if (dailyCera > 0) await proxy.AddCurrencyAsync(acct, chName, "cera", dailyCera, ct);
+    if (dailyTokens > 0) await proxy.AddCurrencyAsync(acct, chName, "token-cera", dailyTokens, ct);
+    foreach (var (itemId, qty) in dailyItems)
+        await proxy.MailItemAsync(acct, chName, itemId, qty, 0, 0, ct);
+
+    return (true, $"特权每日福利已发往【{chName}】：金币 {dailyGold:N0} + 点券 {dailyCera:N0}{(dailyTokens > 0 ? $" + 代币券 {dailyTokens:N0}" : "")} + {dailyItems.Count} 项道具！");
+}
+
+app.MapPost("/api/public/redeem", async (HttpContext ctx, PublicRedeemReq req, DfoGmProxy proxy, ActivitySchedulerService sched, CancellationToken ct) =>
 {
     string acct = (req.Account ?? "").Trim().ToLowerInvariant();
     string chName = (req.CharacterName ?? "").Trim();
@@ -523,40 +845,8 @@ app.MapPost("/api/public/redeem", async (HttpContext ctx, PublicRedeemReq req, D
     if (!ValidatePlayerToken(ctx, acct))
         return Results.Json(new { ok = false, error = "请先重新登录验证账号身份" }, statusCode: 401);
 
-    if (!db.TryReserveRedemption(code, acct, chName, out var campaign, out long redemptionId, out string err) || campaign is null)
-        return Results.Json(new { ok = false, error = err }, statusCode: 400);
-
-    var errors = new List<string>();
-    if (campaign.Gold > 0)
-    {
-        var (ok, d) = await proxy.MailGoldAsync(acct, chName, campaign.Gold, $"CDK兑换[{campaign.Name}]", ct);
-        if (!ok) errors.Add("金币:" + d);
-    }
-    if (campaign.Cera > 0)
-    {
-        var (ok, d) = await proxy.AddCurrencyAsync(acct, chName, "cera", campaign.Cera, ct);
-        if (!ok) errors.Add("点券:" + d);
-    }
-    if (campaign.TokenCera > 0)
-    {
-        var (ok, d) = await proxy.AddCurrencyAsync(acct, chName, "token-cera", campaign.TokenCera, ct);
-        if (!ok) errors.Add("代币券:" + d);
-    }
-    try
-    {
-        var items = JsonSerializer.Deserialize<CdkItemSpec[]>(campaign.ItemsJson, OpsControlOptions.Json) ?? [];
-        foreach (var item in items)
-        {
-            if (item.ItemId <= 0 || item.Count <= 0) continue;
-            var (ok, d) = await proxy.MailItemAsync(acct, chName, item.ItemId, item.Count, item.Upgrade, item.Refine, ct);
-            if (!ok) errors.Add($"道具{item.ItemId}:" + d);
-        }
-    }
-    catch (Exception ex) { errors.Add("道具解析:" + ex.Message); }
-
-    bool allOk = errors.Count == 0;
-    db.UpdateRedemptionStatus(redemptionId, allOk ? "delivered" : "partial_failed", allOk ? "OK" : string.Join("; ", errors));
-    return Results.Json(new { ok = allOk, message = allOk ? $"兑换成功！奖励已发往角色【{chName}】邮箱/钱包。" : "部分发放异常: " + string.Join("; ", errors) });
+    var (ok, msg) = await ExecuteRedeemCdkCoreAsync(acct, chName, code, proxy, sched, ct);
+    return Results.Json(ok ? new { ok = true, message = msg } : new { ok = false, error = msg }, statusCode: ok ? 200 : 400);
 });
 
 app.MapPost("/api/public/register-bonus/claim", async (HttpContext ctx, PublicClaimReq req, DfoGmProxy proxy, CancellationToken ct) =>
@@ -567,16 +857,9 @@ app.MapPost("/api/public/register-bonus/claim", async (HttpContext ctx, PublicCl
         return Results.Json(new { ok = false, error = "参数无效" }, statusCode: 400);
     if (!ValidatePlayerToken(ctx, acct))
         return Results.Json(new { ok = false, error = "请先重新登录验证账号身份" }, statusCode: 401);
-    var bonus = db.GetRegisterBonus(acct);
-    if (bonus is null || bonus.Value.Status != "pending")
-        return Results.Json(new { ok = false, error = "无待领取的新手注册礼或已领取" }, statusCode: 400);
 
-    string curKey = bonus.Value.Currency is "token_cera" or "token-cera" ? "token-cera" : "cera";
-    var (ok, detail) = await proxy.AddCurrencyAsync(acct, chName, curKey, bonus.Value.Points, ct);
-    if (!ok) return Results.Json(new { ok = false, error = "发放失败（请先确保该角色已创建）: " + detail }, statusCode: 400);
-
-    db.TryMarkRegisterBonusGranted(acct, chName);
-    return Results.Json(new { ok = true, message = $"成功领取 {bonus.Value.Points} {(curKey == "cera" ? "点券" : "代币券")} 注册新手礼！" });
+    var (ok, msg) = await ExecuteClaimRegisterBonusCoreAsync(acct, chName, proxy, ct);
+    return Results.Json(ok ? new { ok = true, message = msg } : new { ok = false, error = msg }, statusCode: ok ? 200 : 400);
 });
 
 app.MapPost("/api/public/privilege/claim", async (HttpContext ctx, PublicClaimReq req, DfoGmProxy proxy, CancellationToken ct) =>
@@ -587,42 +870,60 @@ app.MapPost("/api/public/privilege/claim", async (HttpContext ctx, PublicClaimRe
         return Results.Json(new { ok = false, error = "参数无效" }, statusCode: 400);
     if (!ValidatePlayerToken(ctx, acct))
         return Results.Json(new { ok = false, error = "请先重新登录验证账号身份" }, statusCode: 401);
-    if (!db.HasActivePrivilegeCard(acct))
-        return Results.Json(new { ok = false, error = "当前账号未开通账号共享特权卡" }, statusCode: 403);
-    if (db.HasClaimedPrivilegeToday(acct))
-        return Results.Json(new { ok = false, error = "本账号今日（06:00刷新）已领取过特权每日福利" }, statusCode: 400);
 
-    // 从 DfoServer 实时读取当前生效的特权卡奖励配置
-    uint dailyGold = 5_000_000;
-    int dailyCera = 5000;
-    var dailyItems = new List<(int ItemId, int Qty)> { (2683400, 5), (2682582, 30), (3326, 100), (15, 5), (1, 10) };
-    using (var cfg = await proxy.GetJsonAsync("/api/configurations/ops-rules", ct))
+    var (ok, msg) = await ExecuteClaimPrivilegeCoreAsync(acct, chName, proxy, ct);
+    return Results.Json(ok ? new { ok = true, message = msg } : new { ok = false, error = msg }, statusCode: ok ? 200 : 400);
+});
+
+// 仅允许本机回环调用（由 DfoServer 聊天指令 /cdk、/特权、/新手礼、/深渊榜、/战力榜 内部触发）
+app.MapPost("/api/internal/player-command", async (HttpContext ctx, InternalPlayerCmdReq req, DfoGmProxy proxy, ActivitySchedulerService sched, CancellationToken ct) =>
+{
+    if (ctx.Connection.RemoteIpAddress is null || !IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress))
+        return Results.StatusCode(403);
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    string chName = (req.CharacterName ?? "").Trim();
+    string cmd = (req.Command ?? "").Trim();
+    if (string.IsNullOrWhiteSpace(acct) || string.IsNullOrWhiteSpace(chName) || string.IsNullOrWhiteSpace(cmd))
+        return Results.Json(new { ok = false, reply = "指令参数无效" });
+
+    if (cmd.StartsWith("/cdk", StringComparison.OrdinalIgnoreCase))
     {
-        if (cfg is not null && cfg.RootElement.TryGetProperty("data", out var data) &&
-            data.TryGetProperty("configuration", out var conf) &&
-            conf.TryGetProperty("privilegeCard", out var pc))
-        {
-            if (pc.TryGetProperty("dailyGold", out var g)) dailyGold = g.GetUInt32();
-            if (pc.TryGetProperty("dailyCera", out var c)) dailyCera = c.GetInt32();
-            if (pc.TryGetProperty("dailyRewards", out var rw) && rw.ValueKind == JsonValueKind.Array && rw.GetArrayLength() > 0)
-            {
-                dailyItems.Clear();
-                foreach (var el in rw.EnumerateArray())
-                    dailyItems.Add((el.GetProperty("itemId").GetInt32(), el.GetProperty("quantity").GetInt32()));
-            }
-        }
+        string code = cmd.Length > 4 ? cmd[4..].Trim() : "";
+        if (string.IsNullOrWhiteSpace(code))
+            return Results.Json(new { ok = true, reply = "用法：在普通聊天输入 /cdk 您的兑换码或口令码" });
+        var (_, msg) = await ExecuteRedeemCdkCoreAsync(acct, chName, code, proxy, sched, ct);
+        return Results.Json(new { ok = true, reply = msg });
     }
-
-    string itemsJson = JsonSerializer.Serialize(dailyItems.Select(x => new { itemId = x.ItemId, quantity = x.Qty }));
-    if (!db.TryReservePrivilegeDailyClaim(acct, chName, dailyGold, dailyCera, itemsJson))
-        return Results.Json(new { ok = false, error = "今日特权福利已领取，不可重复领取" }, statusCode: 400);
-
-    if (dailyGold > 0) await proxy.MailGoldAsync(acct, chName, dailyGold, "账号特权每日金币福利", ct);
-    if (dailyCera > 0) await proxy.AddCurrencyAsync(acct, chName, "cera", dailyCera, ct);
-    foreach (var (itemId, qty) in dailyItems)
-        await proxy.MailItemAsync(acct, chName, itemId, qty, 0, 0, ct);
-
-    return Results.Json(new { ok = true, message = $"特权每日福利已发往【{chName}】：{dailyGold:N0} 金币 + {dailyCera:N0} 点券 + {dailyItems.Count} 项道具！" });
+    if (cmd.Equals("/特权", StringComparison.Ordinal))
+    {
+        var (_, msg) = await ExecuteClaimPrivilegeCoreAsync(acct, chName, proxy, ct);
+        return Results.Json(new { ok = true, reply = msg });
+    }
+    if (cmd.Equals("/新手礼", StringComparison.Ordinal))
+    {
+        var (_, msg) = await ExecuteClaimRegisterBonusCoreAsync(acct, chName, proxy, ct);
+        return Results.Json(new { ok = true, reply = msg });
+    }
+    if (cmd.Equals("/深渊榜", StringComparison.Ordinal))
+    {
+        var rows = db.QueryAbyssRanking(null, 10);
+        if (rows.Count == 0) return Results.Json(new { ok = true, reply = "本周暂无深渊史诗出货记录，快去冲击榜首吧！" });
+        var lines = new List<string> { $"【本周深渊史诗榜 {OpsDatabase.CurrentIsoWeekUtc8()}】" };
+        foreach (var r in rows) lines.Add($"#{r.Rank} {r.CharacterName} - {r.Epics}件（最新:{r.LastItemName}）");
+        return Results.Json(new { ok = true, reply = string.Join("\n", lines) });
+    }
+    if (cmd.Equals("/战力榜", StringComparison.Ordinal))
+    {
+        using var doc = await proxy.GetJsonAsync("/api/rankings/power?limit=10", ct);
+        var lines = new List<string> { "【全服实时战力排行榜 Top10】" };
+        if (doc is not null && doc.RootElement.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var r in arr.EnumerateArray())
+                lines.Add($"#{r.GetProperty("rank").GetInt32()} {r.GetProperty("characterName").GetString()} ({r.GetProperty("profession").GetString()} Lv.{r.GetProperty("level").GetInt32()}) 战力:{r.GetProperty("power").GetInt32():N0}");
+        }
+        return Results.Json(new { ok = true, reply = lines.Count > 1 ? string.Join("\n", lines) : "暂无战力排行数据" });
+    }
+    return Results.Json(new { ok = false, reply = "未知指令，输入 /帮助 查看可用福利指令" });
 });
 
 app.MapGet("/api/public/abyss-ranking", (string? week) =>
@@ -648,8 +949,8 @@ public sealed record AdminPwdReq(string? OldPassword, string? NewPassword);
 public sealed record NoticeReq(string? Title, string? Content, string? Category, bool Pinned);
 public sealed record CreateInviteReq(int Count, int MaxUses, int RewardCera, int RewardItemId, int RewardItemQty, string? Note, string? CustomCode);
 public sealed record ToggleReq(bool Disabled);
-public sealed record CdkItemSpec(int ItemId, int Count, int Upgrade = 0, int Refine = 0);
-public sealed record CreateCdkReq(string? Name, string? Mode, string? WordCode, int GenerateCount, int MaxPerAccount, int MaxTotal, long? ExpiresAt, uint Gold, int Cera, int TokenCera, CdkItemSpec[]? Items);
+public sealed record CdkItemSpec(int ItemId, int Count, int Upgrade = 0, int Refine = 0, string? Amp = null, int? Quality = null, bool? Unseal = null, bool? ClearPeriod = null, string? Name = null);
+public sealed record CreateCdkReq(string? Name, string? Mode, string? WordCode, int GenerateCount, int MaxPerAccount, int MaxTotal, long? ExpiresAt, uint Gold, int Cera, int TokenCera, CdkItemSpec[]? Items, int PrivilegeDays = 0);
 public sealed record CreateBanReq(string? TargetType, string? TargetValue, string? Reason, int? DurationHours);
 public sealed record GrantPrivilegeReq(string? Account, int? Days, string? Note);
 public sealed record RevokePrivilegeReq(string? Account);
@@ -657,3 +958,11 @@ public sealed record PublicRegisterReq(string? Account, string? Password, string
 public sealed record PublicLoginReq(string? Account, string? Password);
 public sealed record PublicRedeemReq(string? Account, string? CharacterName, string? Code);
 public sealed record PublicClaimReq(string? Account, string? CharacterName);
+public sealed record InternalPlayerCmdReq(string? Account, string? CharacterName, string? Command);
+public sealed record MailTargetSpec(string Account, string Name);
+public sealed record AdminBatchMailReq(MailTargetSpec[]? Targets, bool OnlineOnly, string? Title, string? Body, uint Gold, CdkItemSpec[]? Items);
+public sealed record SaveMailTemplateReq(string? Name, string? Title, string? Body, uint Gold, CdkItemSpec[]? Items);
+public sealed record UpsertActivityReq(long? Id, string? Name, string? ActivityType, string? Mode, long StartAt, long EndAt, int[]? Weekdays, string? DailyTime, string? Eligibility, string? MailTitle, string? MailBody, uint Gold, CdkItemSpec[]? Items, JsonElement? Params, bool Enabled);
+public sealed record FastClearSettingsReq(int MinClearMs, string? FastClearAction);
+public sealed record DisplayModeReq(string? Mode);
+public sealed record WipeServerReq(string? ConfirmPhrase);

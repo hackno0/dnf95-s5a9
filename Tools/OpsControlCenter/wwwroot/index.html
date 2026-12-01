@@ -1,417 +1,101 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>DNF 95 融合服 — 服务端管理中心 &amp; GM 后台</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DNF95 GM 工具 · v50（轮回融合服运营工作台）</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- 登录页 -->
-  <div id="loginView" class="login-wrap">
+  <!-- 登录遮罩 -->
+  <div id="loginMask" class="login-mask">
     <div class="login-card">
-      <h1>DNF 95 融合服管理中心</h1>
-      <p>ServerS5A9 进程托管 · 90融合规则 · 全功能 GM 后台</p>
-      <div class="row"><label style="width:100%">管理员账号<input id="loginUser" value="admin" /></label></div>
-      <div class="row"><label style="width:100%">密码<input id="loginPass" type="password" placeholder="默认 Admin@95S5A9" /></label></div>
-      <div class="row"><button id="btnLogin" style="width:100%">登录管理中心</button></div>
-      <div id="loginErr" style="color:#f87171;font-size:12px;margin-top:8px"></div>
+      <div class="login-brand">
+        <div class="logo-mark">95</div>
+        <div>
+          <h1>DNF95 GM · v50</h1>
+          <p>服主运营工作台 · ServerS5A9 融合控制台</p>
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label">管理员账号</label>
+        <input id="loginUser" type="text" value="admin" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label class="field-label">管理员密码</label>
+        <input id="loginPass" type="password" placeholder="请输入管理密码" autocomplete="current-password" />
+      </div>
+      <div id="loginError" style="color:#f87171;font-size:12px;min-height:18px;margin-bottom:8px;"></div>
+      <button id="btnLogin" class="btn btn-primary" style="width:100%;padding:9px;">登录 GM 工作台</button>
     </div>
   </div>
 
-  <!-- 主控制台 -->
-  <div id="appView" class="layout hidden">
+  <!-- 主工作台 -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- 左侧主菜单（1:1 对齐 DNF90 GM 工具 v50 7 大模块） -->
     <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-title" id="brandTitle">轮回 95融合服</div>
-        <div class="brand-sub">ServerS5A9 管理中心 &amp; GM</div>
+      <div class="brand-box">
+        <div class="brand-icon">⚔</div>
+        <div>
+          <div class="brand-title">DNF95 <span>GM</span></div>
+          <div class="brand-sub">服主运营工作台</div>
+        </div>
       </div>
-      <button class="nav-btn active" data-tab="overview">总览与进程控制</button>
-      <button class="nav-btn" data-tab="online">在线玩家与全服公告</button>
-      <button class="nav-btn" data-tab="accounts">账号、封禁与特权卡</button>
-      <button class="nav-btn" data-tab="gm">角色编辑与发物品 GM</button>
-      <button class="nav-btn" data-tab="opsrules">90融合运营规则</button>
-      <button class="nav-btn" data-tab="nativecfg">掉落 / AI / 支援兵</button>
-      <button class="nav-btn" data-tab="cdks">CDK 与口令码中心</button>
-      <button class="nav-btn" data-tab="invites">邀请码与注册策略</button>
-      <button class="nav-btn" data-tab="abyss">深渊排行榜</button>
-      <button class="nav-btn" data-tab="updates">客户端更新与审计</button>
-      <div class="sidebar-foot">
-        <div style="font-size:12px;color:var(--muted);padding:0 8px">操作员: <span id="adminUserLabel">-</span></div>
-        <button class="secondary sm" id="btnLogout">退出登录</button>
+      <div class="nav-section-label">运营管理</div>
+      <nav class="nav-list" id="mainNav">
+        <div class="nav-item active" data-page="accounts"><span>👥</span><span>账号管理</span><span class="nav-arrow">›</span></div>
+        <div class="nav-item" data-page="mail"><span>✉</span><span>邮件管理</span><span class="nav-arrow">›</span></div>
+        <div class="nav-item" data-page="activities"><span>📅</span><span>活动排期</span><span class="nav-arrow">›</span></div>
+        <div class="nav-item" data-page="settings"><span>⚙</span><span>全服设置</span><span class="nav-arrow">›</span></div>
+        <div class="nav-item" data-page="audit_clear"><span>🔍</span><span>副本核查</span><span class="nav-arrow">›</span></div>
+        <div class="nav-item" data-page="cdk"><span>🎫</span><span>CDK 与口令码</span><span class="nav-arrow">›</span></div>
+        <div class="nav-item" data-page="oplog"><span>🛡</span><span>GM 操作记录</span><span class="nav-arrow">›</span></div>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="conn-status"><span id="connDot" class="dot green"></span><span id="connText">管理连接正常</span></div>
+        <div class="conn-meta" id="connMeta">服主管理员 · admin</div>
+        <button id="btnLogout" class="btn" style="width:100%;">断开连接 ⇥</button>
       </div>
     </aside>
 
-    <main class="main">
-      <!-- 1. 总览与进程控制 -->
-      <section id="tab-overview" class="tab-panel">
-        <div class="header-row">
-          <h2>总览与服务端进程控制</h2>
-          <div class="row" style="margin:0">
-            <button class="ok" id="btnStartSrv">启动服务端</button>
-            <button class="warn" id="btnRestartSrv">优雅重启</button>
-            <button class="danger" id="btnStopSrv">优雅停服</button>
-            <button class="secondary" id="btnRefreshOverview">刷新</button>
-          </div>
+    <!-- 右侧主内容区 -->
+    <div class="main-col">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <span>GM 工作台</span><span>›</span><strong id="crumbTitle">账号管理</strong>
         </div>
-        <div class="grid">
-          <div class="card"><div class="stat-label">游戏服务端状态</div><div class="stat-val" id="ovStatus">-</div></div>
-          <div class="card"><div class="stat-label">当前在线角色</div><div class="stat-val" id="ovOnline">0</div></div>
-          <div class="card"><div class="stat-label">内存占用 / PID</div><div class="stat-val" id="ovMem">-</div></div>
-          <div class="card"><div class="stat-label">SQLite 热备份 / 更新包</div><div class="stat-val" id="ovBackup">-</div></div>
+        <div class="topbar-right">
+          <div class="endpoint-pill" id="endpointBadge">http://114.66.24.121:28080</div>
+          <button id="btnTheme" class="btn btn-sm">☀ 浅色</button>
+          <button id="btnGlobalRefresh" class="btn btn-sm">🔄 刷新</button>
         </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>实时服务日志（支持速通异常筛选）
-              <span class="row" style="margin:0">
-                <input id="logFilter" placeholder="关键字 (如 fast_clear / ERROR)" style="width:180px" />
-                <select id="logSource"><option value="jsonl">server.jsonl</option><option value="stdout">进程输出</option></select>
-                <button class="secondary sm" id="btnLoadLogs">刷新日志</button>
-              </span>
-            </h3>
-            <div class="log-box" id="logBox"></div>
-          </div>
-          <div class="card">
-            <h3>SQLite 在线热备份 <button class="ok sm" id="btnBackupNow">立即热备份</button></h3>
-            <table><thead><tr><th>备份文件</th><th>大小</th><th>时间 (UTC)</th></tr></thead><tbody id="backupBody"></tbody></table>
-          </div>
-        </div>
-        <div class="card">
-          <h3>服务端托管路径与端口配置 <button class="sm" id="btnSaveSettings">保存配置</button></h3>
-          <div class="row">
-            <label>区服名称<input id="cfgServerName" style="width:160px" /></label>
-            <label>对外 IP<input id="cfgPublicIp" style="width:140px" /></label>
-            <label>频道端口<input id="cfgChannelPort" type="number" style="width:90px" /></label>
-            <label>游戏端口<input id="cfgGamePort" type="number" style="width:90px" /></label>
-            <label>GM Web端口<input id="cfgGmWebPort" type="number" style="width:90px" /></label>
-            <label>最大连接<input id="cfgMaxConn" type="number" style="width:90px" /></label>
-            <label>最小通关ms<input id="cfgMinClear" type="number" style="width:100px" /></label>
-            <label>速通处置<select id="cfgFastAction"><option value="Audit">Audit 仅记录</option><option value="Reject">Reject 拦截结算</option></select></label>
-          </div>
-          <div class="row">
-            <label style="flex:1">DfoServer.exe 路径<input id="cfgExe" /></label>
-            <label style="flex:1">融合 Script.pvf 路径<input id="cfgPvf" /></label>
-            <label style="flex:1">游戏存档目录 (game.db)<input id="cfgDataDir" /></label>
-          </div>
-          <div class="row">
-            <label style="flex:1">catalog.browse.db 路径<input id="cfgCatDb" /></label>
-            <label style="flex:1">icon-index.json 路径<input id="cfgIconIdx" /></label>
-            <label style="flex:1">icons.pack 路径<input id="cfgIconPack" /></label>
-            <label style="flex:1">登录器补丁分发目录<input id="cfgUpdDir" /></label>
-          </div>
-        </div>
-      </section>
+      </header>
 
-      <!-- 2. 在线与全服公告 -->
-      <section id="tab-online" class="tab-panel hidden">
-        <div class="header-row">
-          <h2>在线玩家监控与全服公告</h2>
-          <button class="secondary" id="btnRefreshOnline">刷新在线列表</button>
-        </div>
-        <div class="card">
-          <h3>游戏内实时弹窗公告（NOTI 0x06AD）</h3>
-          <div class="row">
-            <label>目标（all 或角色名）<input id="bcTarget" value="all" style="width:140px" /></label>
-            <label style="flex:1">公告内容<input id="bcMsg" placeholder="例：服务器将在 10 分钟后进行例行维护，请提前下线！" /></label>
-            <button id="btnBroadcast">立即发送</button>
-          </div>
-        </div>
-        <div class="card">
-          <h3>当前在线角色</h3>
-          <table><thead><tr><th>账号</th><th>角色名</th><th>ID</th><th>阶段</th><th>状态</th><th>操作</th></tr></thead><tbody id="onlineBody"></tbody></table>
-        </div>
-        <div class="card">
-          <h3>登录器公告栏管理</h3>
-          <div class="row">
-            <label style="width:200px">标题<input id="noticeTitle" placeholder="活动/更新标题" /></label>
-            <label style="flex:1">内容<input id="noticeContent" placeholder="显示在玩家登录器首页的公告正文" /></label>
-            <label class="inline"><input id="noticePinned" type="checkbox" checked />置顶</label>
-            <button id="btnAddNotice">发布登录器公告</button>
-          </div>
-          <table><thead><tr><th>ID</th><th>标题</th><th>内容</th><th>置顶</th><th>操作</th></tr></thead><tbody id="noticesBody"></tbody></table>
-        </div>
-      </section>
+      <main class="content-scroll" id="pageContainer">
+        <!-- 动态渲染当前模块 -->
+      </main>
 
-      <!-- 3. 账号、封禁与特权卡 -->
-      <section id="tab-accounts" class="tab-panel hidden">
-        <div class="header-row">
-          <h2>账号管理、封禁与账号共享特权卡</h2>
-          <button class="secondary" id="btnRefreshAccounts">刷新</button>
-        </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>快速新建游戏账号</h3>
-            <div class="row">
-              <label>账号<input id="newAccName" placeholder="3-30位字母数字" /></label>
-              <label>密码<input id="newAccPwd" type="password" placeholder="至少6位" /></label>
-              <button class="ok" id="btnCreateAcc">创建账号</button>
-            </div>
-            <h3>账号列表 <input id="accSearch" placeholder="过滤账号…" style="width:160px" /></h3>
-            <div style="max-height:320px;overflow-y:auto">
-              <table><thead><tr><th>账号</th><th>角色数</th><th>状态</th><th>操作</th></tr></thead><tbody id="accountsBody"></tbody></table>
-            </div>
-          </div>
-          <div class="card">
-            <h3>账号共享特权卡（每日 500万金币 + 5000点券 + 5项道具）</h3>
-            <div class="row">
-              <label>目标账号<input id="privAcc" placeholder="输入账号名" /></label>
-              <label>有效天数（空=永久）<input id="privDays" type="number" style="width:110px" placeholder="永久" /></label>
-              <label>备注<input id="privNote" placeholder="如：赞助/福利" style="width:120px" /></label>
-              <button class="ok" id="btnGrantPriv">开通特权卡</button>
-            </div>
-            <table><thead><tr><th>账号</th><th>到期时间</th><th>备注</th><th>操作</th></tr></thead><tbody id="privBody"></tbody></table>
-            <h3 style="margin-top:16px">封禁名单（账号 / IP / 机器码）</h3>
-            <div class="row">
-              <select id="banType"><option value="account">账号</option><option value="ip">IP</option><option value="machine">机器码</option></select>
-              <input id="banTarget" placeholder="目标账号或IP" style="width:140px" />
-              <input id="banReason" placeholder="封禁原因" style="flex:1" />
-              <input id="banHours" type="number" placeholder="小时(空=永久)" style="width:110px" />
-              <button class="danger" id="btnAddBan">封禁</button>
-            </div>
-            <table><thead><tr><th>类型</th><th>目标</th><th>原因</th><th>状态</th><th>操作</th></tr></thead><tbody id="bansBody"></tbody></table>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4. 角色编辑与带图标发物品 GM -->
-      <section id="tab-gm" class="tab-panel hidden">
-        <div class="header-row"><h2>角色属性编辑 &amp; 图标物品发放（28.5万全库 + 90融合道具）</h2></div>
-        <div class="card">
-          <div class="row">
-            <label>选择账号<select id="gmAccSel" style="min-width:160px"></select></label>
-            <label>选择角色<select id="gmCharSel" style="min-width:160px"></select></label>
-            <button class="secondary" id="btnLoadChar">加载角色详情</button>
-            <span id="gmCharSummary" style="color:var(--muted)"></span>
-          </div>
-          <div class="row">
-            <label>等级(1-95)<input id="gmLevel" type="number" style="width:85px" value="95" /></label>
-            <button class="sm" id="btnSetLevel">改等级</button>
-            <label>金币邮件<input id="gmGold" type="number" style="width:120px" value="5000000" /></label>
-            <button class="sm ok" id="btnMailGold">发金币邮件</button>
-            <label>货币类型<select id="gmCurKey"><option value="cera">真点券 (cera)</option><option value="token-cera">代币券 (token-cera)</option><option value="happy-token-cera">欢乐代币券</option><option value="mileage">积分 (mileage)</option></select></label>
-            <label>数量<input id="gmCurAmt" type="number" style="width:100px" value="5000" /></label>
-            <button class="sm ok" id="btnAddCur">增加货币</button>
-            <label>黑钻天数<input id="gmBdDays" type="number" style="width:80px" value="30" /></label>
-            <button class="sm" id="btnSetBd">设黑钻</button>
-            <button class="sm secondary" id="btnResetLimits">重置团本/周常/疲劳池</button>
-          </div>
-        </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>物品库检索（含 90 融合核心道具与 PNG 图标）</h3>
-            <div class="row">
-              <input id="catQ" placeholder="输入中文名或物品 ID（如：代币券 / 异界徽章 / 840266003）" style="flex:1" />
-              <select id="catKind"><option value="">全部分类</option><option value="装备">装备</option><option value="消耗品">消耗品</option><option value="材料">材料</option><option value="装扮">装扮</option><option value="徽章">徽章</option></select>
-              <button id="btnSearchCat">搜索</button>
-            </div>
-            <div class="item-grid" id="catResults"></div>
-          </div>
-          <div class="card">
-            <h3>发送物品邮件 / 直接入包</h3>
-            <div class="row">
-              <label>物品 ID<input id="sendItemId" type="number" value="840266003" style="width:120px" /></label>
-              <label>数量<input id="sendCount" type="number" value="1" style="width:85px" /></label>
-              <label>强化(0-31)<input id="sendUp" type="number" value="0" style="width:85px" /></label>
-              <label>锻造(0-8)<input id="sendRef" type="number" value="0" style="width:85px" /></label>
-              <label>品级(1-100)<input id="sendQual" type="number" value="100" style="width:85px" /></label>
-            </div>
-            <div class="row">
-              <label>增幅(如 amp:1:12 力量+12, 留空不增幅)<input id="sendAmp" placeholder="amp:1:12" style="width:220px" /></label>
-              <button class="ok" id="btnSendMailItem">邮件发送物品</button>
-              <button class="warn" id="btnSendDirectItem">直接入包（在线自动小退）</button>
-            </div>
-            <h3 style="margin-top:12px">90 融合快捷道具栏（点击自动填入）</h3>
-            <div class="row" id="quickFusionBtns"></div>
-            <h3 style="margin-top:12px">当前角色钱包 / 概要 JSON</h3>
-            <div class="log-box" style="height:140px" id="charDetailBox"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. 90融合运营规则 -->
-      <section id="tab-opsrules" class="tab-panel hidden">
-        <div class="header-row">
-          <h2>90 融合运营规则总控（热生效 · 对应原 90 后台五大全局配置）</h2>
-          <div class="row" style="margin:0">
-            <button class="warn" id="btnApply90Preset">一键填入 90「轮回」实配预设</button>
-            <button class="ok" id="btnSaveOpsRules">保存并热生效</button>
-            <button class="secondary" id="btnLoadOpsRules">重新读取</button>
-          </div>
-        </div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>一、服务器基础设置（疲劳 / 怪物 / 深渊 / 公会）</h3>
-            <div class="row">
-              <label>服务器名<input id="orSrvName" style="width:120px" /></label>
-              <label>普通疲劳上限<input id="orNormFp" type="number" style="width:100px" /></label>
-              <label>黑钻疲劳上限<input id="orBdFp" type="number" style="width:100px" /></label>
-              <label>怪物伤害%<input id="orMobDmg" type="number" style="width:95px" /></label>
-              <label>深渊爆率数量%<input id="orHellPct" type="number" style="width:110px" /></label>
-            </div>
-            <div class="row">
-              <label class="inline"><input id="orEpicCeraOn" type="checkbox" />深渊出史诗送点券</label>
-              <label>奖励货币<select id="orEpicCur"><option value="cera">真点券 (cera)</option><option value="token-cera">代币券</option></select></label>
-              <label style="flex:1">点券档位（逗号分隔）<input id="orEpicTiers" /></label>
-            </div>
-            <div class="row">
-              <label class="inline"><input id="orAutoGuild" type="checkbox" />建角自动入会</label>
-              <label>公会 ID<input id="orAutoGuildId" type="number" style="width:80px" /></label>
-              <label class="inline"><input id="orNoGuildLeave" type="checkbox" />禁止主动退会</label>
-              <label class="inline"><input id="orNpcAvatar" type="checkbox" />NPC可售装扮</label>
-              <label class="inline"><input id="orNpcPet" type="checkbox" />NPC可售宠物</label>
-            </div>
-          </div>
-          <div class="card">
-            <h3>二、附魔师经验收费 / 徽章提取器 / 装备继承</h3>
-            <div class="row">
-              <label class="inline"><input id="orEncFeeOn" type="checkbox" />启用附魔师每+1经验扣金币</label>
-              <label>单点经验金币<input id="orEncGold" type="number" style="width:110px" /></label>
-              <label>封顶经验<input id="orEncMax" type="number" style="width:95px" /></label>
-            </div>
-            <div class="row">
-              <label class="inline"><input id="orExtOn" type="checkbox" />启用 10009990 装扮徽章随机单枚提取器</label>
-              <label>提取器 ID<input id="orExtId" type="number" style="width:110px" /></label>
-            </div>
-            <div class="row">
-              <label class="inline"><input id="orInhOn" type="checkbox" />启用装备继承</label>
-              <label>材料 ID<input id="orInhMat" type="number" style="width:110px" /></label>
-              <label>数量<input id="orInhCnt" type="number" style="width:80px" /></label>
-            </div>
-          </div>
-          <div class="card">
-            <h3>三、账号共享特权卡每日福利</h3>
-            <div class="row">
-              <label class="inline"><input id="orPrivOn" type="checkbox" />启用特权卡</label>
-              <label>金币掉落+%<input id="orPrivGoldPct" type="number" style="width:95px" /></label>
-              <label>深渊史诗+%<input id="orPrivHellPct" type="number" style="width:95px" /></label>
-              <label>每日金币<input id="orPrivDailyGold" type="number" style="width:120px" /></label>
-              <label>每日点券<input id="orPrivDailyCera" type="number" style="width:100px" /></label>
-            </div>
-            <label>每日道具列表 JSON（[{"itemId":2683400,"quantity":5}, ...]）<textarea id="orPrivItemsJson" class="mono"></textarea></label>
-          </div>
-          <div class="card">
-            <h3>四、团本二阶段额外代币券奖励（安图恩 / 卢克 / 超时空 / 普雷）</h3>
-            <div class="row">
-              <label class="inline"><input id="orRaidBonusOn" type="checkbox" />通关二阶段邮件自动发代币券礼盒</label>
-              <label>礼盒 ID<input id="orRaidBonusItem" type="number" style="width:115px" /></label>
-              <label>计数模式<select id="orRaidMode"><option value="entry">entry (入场扣次)</option><option value="clear">clear (通关扣次)</option></select></label>
-            </div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:6px">完整 JSON 高级预览（含团本权重表与活动控制，保存时自动同步上面表单）：</div>
-            <textarea id="orRawJson" class="mono" style="min-height:130px"></textarea>
-          </div>
-        </div>
-      </section>
-
-      <!-- 6. 95 原生配置（掉落/AI/支援兵） -->
-      <section id="tab-nativecfg" class="tab-panel hidden">
-        <div class="header-row"><h2>95JP 原生运行配置（掉落控制 / 怪物AI / 支援兵）</h2></div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>全局掉落倍率 (drop-control) <button class="sm ok" id="btnSaveDrop">保存</button></h3>
-            <textarea id="nativeDropJson" class="mono" style="min-height:220px"></textarea>
-          </div>
-          <div class="card">
-            <h3>怪物 AI 调整 (monster-ai) <button class="sm ok" id="btnSaveAi">保存</button></h3>
-            <textarea id="nativeAiJson" class="mono" style="min-height:220px"></textarea>
-          </div>
-        </div>
-        <div class="card">
-          <h3>支援兵配置 (support-companions)</h3>
-          <div class="log-box" id="supportBox" style="height:120px"></div>
-        </div>
-      </section>
-
-      <!-- 7. CDK 与口令码中心 -->
-      <section id="tab-cdks" class="tab-panel hidden">
-        <div class="header-row"><h2>CDK 批量码 &amp; 全服口令码中心（双重防重隔离）</h2></div>
-        <div class="card">
-          <h3>新建 CDK / 口令码活动</h3>
-          <div class="row">
-            <label>活动名称<input id="cdkName" placeholder="例：开服福利口令" style="width:180px" /></label>
-            <label>类型<select id="cdkMode"><option value="word_code">共享口令码 (如 fuli666)</option><option value="single_cdk">一码一用随机 CDK 批次</option></select></label>
-            <label>口令码 / 批次数<input id="cdkWordOrCnt" placeholder="口令填文本，CDK填数量" style="width:160px" /></label>
-            <label>每账号限领<input id="cdkMaxAcc" type="number" value="1" style="width:85px" /></label>
-            <label>总限额(0不限)<input id="cdkMaxTot" type="number" value="0" style="width:95px" /></label>
-          </div>
-          <div class="row">
-            <label>金币<input id="cdkGold" type="number" value="0" style="width:110px" /></label>
-            <label>真点券<input id="cdkCera" type="number" value="0" style="width:100px" /></label>
-            <label>代币券<input id="cdkToken" type="number" value="0" style="width:100px" /></label>
-            <label style="flex:1">附带道具（格式: 物品ID:数量,物品ID:数量，例 840266003:5,840264999:1）<input id="cdkItems" placeholder="840266003:5,840264999:1" /></label>
-            <button class="ok" id="btnCreateCdk">创建并生成</button>
-          </div>
-          <div id="cdkGenResult" class="log-box hidden" style="height:90px;margin-top:8px"></div>
-        </div>
-        <div class="card">
-          <h3>已创建的兑换活动</h3>
-          <table><thead><tr><th>ID</th><th>名称</th><th>模式 / 口令</th><th>奖励</th><th>已领</th><th>状态</th><th>操作</th></tr></thead><tbody id="cdkListBody"></tbody></table>
-        </div>
-        <div class="card">
-          <h3>近期兑换与投递记录</h3>
-          <table><thead><tr><th>时间</th><th>活动</th><th>兑换码</th><th>账号 / 角色</th><th>状态</th><th>详情</th></tr></thead><tbody id="cdkRedBody"></tbody></table>
-        </div>
-      </section>
-
-      <!-- 8. 邀请码与注册策略 -->
-      <section id="tab-invites" class="tab-panel hidden">
-        <div class="header-row"><h2>注册策略、注册礼（1000点券）与邀请码管理</h2></div>
-        <div class="card">
-          <h3>注册开关与新手注册礼 <button class="ok sm" id="btnSaveRegPolicy">保存策略</button></h3>
-          <div class="row">
-            <label>注册模式<select id="rpMode"><option value="open">开放注册 (open)</option><option value="invite">仅限邀请码注册 (invite)</option><option value="closed">关闭注册 (closed)</option></select></label>
-            <label>单 IP 最大注册数(0不限)<input id="rpMaxIp" type="number" style="width:130px" /></label>
-            <label class="inline"><input id="rpBonusOn" type="checkbox" />启用注册赠送新手礼</label>
-            <label>赠送额度<input id="rpBonusPts" type="number" style="width:100px" /></label>
-            <label>货币<select id="rpBonusCur"><option value="cera">真点券 (cera)</option><option value="token-cera">代币券</option></select></label>
-          </div>
-        </div>
-        <div class="card">
-          <h3>生成邀请码</h3>
-          <div class="row">
-            <label>自定义码（留空随机）<input id="invCustom" placeholder="如 VIP888" style="width:140px" /></label>
-            <label>生成数量<input id="invCount" type="number" value="5" style="width:85px" /></label>
-            <label>单码可用次数<input id="invMaxUses" type="number" value="1" style="width:100px" /></label>
-            <label>附赠点券<input id="invCera" type="number" value="0" style="width:95px" /></label>
-            <label style="flex:1">备注<input id="invNote" placeholder="渠道/推广员备注" /></label>
-            <button class="ok" id="btnCreateInv">生成邀请码</button>
-          </div>
-          <table><thead><tr><th>邀请码</th><th>已用 / 上限</th><th>奖励点券</th><th>备注</th><th>状态</th><th>操作</th></tr></thead><tbody id="invBody"></tbody></table>
-        </div>
-      </section>
-
-      <!-- 9. 深渊排行榜 -->
-      <section id="tab-abyss" class="tab-panel hidden">
-        <div class="header-row">
-          <h2>深渊每周史诗排行榜（实时同步 DfoServer）</h2>
-          <div class="row" style="margin:0">
-            <select id="abyssWeekSel"></select>
-            <button class="secondary" id="btnRefreshAbyss">刷新榜单</button>
-          </div>
-        </div>
-        <div class="card">
-          <table><thead><tr><th>排名</th><th>角色名</th><th>账号</th><th>本周史诗数</th><th>累计获赠点券</th><th>最新出货装备</th></tr></thead><tbody id="abyssBody"></tbody></table>
-        </div>
-      </section>
-
-      <!-- 10. 客户端更新与审计 -->
-      <section id="tab-updates" class="tab-panel hidden">
-        <div class="header-row">
-          <h2>客户端 6 路热更新清单 &amp; 管理操作审计</h2>
-          <button class="ok" id="btnRefreshUpd">重新扫描补丁目录计算 SHA256</button>
-        </div>
-        <div class="card">
-          <h3>当前发布的客户端增量更新清单（登录器自动 6 路并发拉取）</h3>
-          <table><thead><tr><th>相对路径</th><th>大小</th><th>SHA256</th></tr></thead><tbody id="updBody"></tbody></table>
-        </div>
-        <div class="card">
-          <h3>管理员审计日志</h3>
-          <table><thead><tr><th>时间</th><th>操作员</th><th>动作</th><th>目标</th><th>结果</th><th>详情</th></tr></thead><tbody id="auditBody"></tbody></table>
-        </div>
-      </section>
-    </main>
+      <footer class="statusbar">
+        <span>单击选中即可操作 · 双击账号筛选角色 · 游戏内玩家指令：/cdk /特权 /新手礼 /深渊榜 /战力榜 /帮助</span>
+        <span>GM v50 · 配套 95JP ServerS5A9</span>
+      </footer>
+    </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <!-- 通用弹窗 -->
+  <div id="modalMask" class="modal-mask">
+    <div class="modal-box" id="modalBox">
+      <div class="modal-head">
+        <span id="modalTitle">操作</span>
+        <button class="btn btn-sm" id="modalClose">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+
+  <div id="toastWrap" class="toast-wrap"></div>
+  <script src="/settings_panels.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

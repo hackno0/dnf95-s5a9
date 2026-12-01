@@ -158,13 +158,13 @@ internal static class FusionBuilder
         foreach (var kv in equ90.Where(kv => kv.Key >= 201609190 && kv.Key <= 201609204))
             if (!equ95.ContainsKey(kv.Key)) equToImport.Add(kv.Key);
 
-        // 3.4 可选全量导入 90 定制暖暖/光环/武器/绯樱/纯外观礼盒（跳过 420960000..420960111 避免与 95 原生神器克隆重语义）
+        // 3.4 可选全量导入 90 定制暖暖/光环/武器/绯樱/龙袍/神器克隆/商城引用道具（全部按 95 未占用 ID 严格防重）
         if (includeCosmetics)
         {
             foreach (var kv in stk90)
             {
                 if (stk95.ContainsKey(kv.Key)) continue;
-                // 仅导入 90 定制号段（暖暖7961、附属102、绯樱56、avatar115盒、4907xxx、103xxx）
+                // 90 定制号段（暖暖7961、附属102、绯樱56、avatar115盒、龙袍4907xxx、103xxx团本盒等）
                 if ((kv.Key >= 495280000 && kv.Key <= 495399999) ||
                     (kv.Key >= 490800100 && kv.Key <= 490800199) ||
                     (kv.Key >= 10115001 && kv.Key <= 10164999) ||
@@ -174,12 +174,46 @@ internal static class FusionBuilder
                     stkToImport.Add(kv.Key);
                 }
             }
+            // 导入全部 90 独有装备（含 420960000..420960111 神器克隆 112 件，已在 95 验证 0 ID 冲突）
             foreach (var kv in equ90)
             {
                 if (equ95.ContainsKey(kv.Key)) continue;
-                // 跳过 90 神器克隆 420960000..420960111（95JP 2.2.7 已有原生 131 件神器克隆）
-                if (kv.Key >= 420960000 && kv.Key <= 420960111) continue;
                 equToImport.Add(kv.Key);
+            }
+
+            // 自动扫描 90 商城 / 积分商城 / 安徒恩&卢克奖励引用的所有物品 ID，凡 95 未占用的全部补齐导入，杜绝空引用
+            foreach (int refId in CollectShopAndRaidReferencedItemIds(p90))
+            {
+                if (stk90.ContainsKey(refId) && !stk95.ContainsKey(refId)) stkToImport.Add(refId);
+                if (equ90.ContainsKey(refId) && !equ95.ContainsKey(refId)) equToImport.Add(refId);
+            }
+        }
+        else
+        {
+            // Core 模式也要把安徒恩/卢克团本翻牌及积分商城引用的 90 独有道具补齐
+            foreach (int refId in CollectShopAndRaidReferencedItemIds(p90, includeCashShopCosmetics: false))
+            {
+                if (stk90.ContainsKey(refId) && !stk95.ContainsKey(refId)) stkToImport.Add(refId);
+                if (equ90.ContainsKey(refId) && !equ95.ContainsKey(refId)) equToImport.Add(refId);
+            }
+        }
+
+        // 传递闭包：扫描已选中的 90 礼盒/随机罐内部引用的 90 独有子道具，避免开盒空引用
+        {
+            var queue = new Queue<int>(stkToImport);
+            var scanned = new HashSet<int>(stkToImport);
+            while (queue.Count > 0)
+            {
+                int boxId = queue.Dequeue();
+                string boxPath = PvfArchive.NormalizePath("stackable/" + stk90[boxId]);
+                if (!p90.Contains(boxPath)) continue;
+                foreach (int childId in CollectBoxChildItemIds(p90, boxPath))
+                {
+                    if (stk90.ContainsKey(childId) && !stk95.ContainsKey(childId) && stkToImport.Add(childId) && scanned.Add(childId))
+                        queue.Enqueue(childId);
+                    else if (equ90.ContainsKey(childId) && !equ95.ContainsKey(childId))
+                        equToImport.Add(childId);
+                }
             }
         }
 
@@ -228,6 +262,129 @@ internal static class FusionBuilder
             PutFile("equipment/equipment.lst",
                 FusionAudit.BuildLstWithAppendedEntries(p95, "equipment/equipment.lst", addedEquipments, pool));
             actions.Add(new { group = "equipments", path = "equipment/equipment.lst", added = addedEquipments.Count });
+        }
+
+        // 计算融合后的全量合法物品 ID 集（供商城/积分商城引用校验）
+        var allValidItemIds = new HashSet<int>(stk95.Keys);
+        allValidItemIds.UnionWith(equ95.Keys);
+        foreach (var (id, _) in addedStackables) allValidItemIds.Add(id);
+        foreach (var (id, _) in addedEquipments) allValidItemIds.Add(id);
+
+        // =========================================================================
+        // 3.5 90 点券商城 / 积分商城 / 30天黑钻契约 / 龙袍套装与特效 / 115动画资产 / 团本翻牌融合
+        // =========================================================================
+
+        // 3.5.1 30天黑钻卡 900000030 写入 etc/premiumlist_new.etc ([type] 56)
+        {
+            const string premPath = "etc/premiumlist_new.etc";
+            PutFile(premPath, MergePremiumBlackDiamond900000030(p95, premPath, pool));
+            actions.Add(new { group = "cashshop", path = premPath, action = "inject-900000030-30d-black-diamond" });
+        }
+
+        // 3.5.2 积分商城 etc/mileageshop_chn.etc（合入 90 的 22 项及 1000 积分稀有克隆 8 盒，保留 95 限购区段）
+        HashSet<int> reservedCids;
+        {
+            const string msPath = "etc/mileageshop_chn.etc";
+            var (msBytes, msAdded, msCids) = MergeMileageShop(p90, p95, msPath, pool, allValidItemIds);
+            PutFile(msPath, msBytes);
+            reservedCids = msCids;
+            actions.Add(new { group = "cashshop", path = msPath, addedFrom90 = msAdded });
+        }
+
+        // 3.5.3 点券商城 etc/(r)cerashop.etc 与 etc/eventcharacter/cerashop.etc（合入 90 商城全部自定义商品，90 商品排在页首，完整保留 95 原生区段与限购）
+        {
+            var (csMainBytes, csStats) = MergeCeraShop(p90, p95, "etc/cerashop.etc", "etc/(r)cerashop.etc", pool, allValidItemIds, reservedCids, includeCosmetics);
+            PutFile("etc/(r)cerashop.etc", csMainBytes);
+            actions.Add(new { group = "cashshop", path = "etc/(r)cerashop.etc", merged = csStats });
+
+            if (p90.Contains("etc/eventcharacter/cerashop.etc") && p95.Contains("etc/eventcharacter/cerashop.etc"))
+            {
+                var (csEvtBytes, csEvtStats) = MergeCeraShop(p90, p95, "etc/eventcharacter/cerashop.etc", "etc/eventcharacter/cerashop.etc", pool, allValidItemIds, reservedCids, includeCosmetics);
+                PutFile("etc/eventcharacter/cerashop.etc", csEvtBytes);
+                actions.Add(new { group = "cashshop", path = "etc/eventcharacter/cerashop.etc", merged = csEvtStats });
+            }
+        }
+
+        // 3.5.4 完整外观模式：融合龙袍套装属性 (31377..31380)、特效套装、附加特效及 115 武器/光环/龙袍动画资产
+        if (includeCosmetics)
+        {
+            // 龙袍与克隆套装属性 etc/equipmentpartset.etc
+            var (psBytes, psAdded) = MergeIndexedBlockFile(p90, p95, "etc/equipmentpartset.etc", "[equipment part set]", "[/equipment part set]", pool, useIndexSubTag: false);
+            PutFile("etc/equipmentpartset.etc", psBytes);
+            actions.Add(new { group = "cosmetics-sets", path = "etc/equipmentpartset.etc", addedBlocks = psAdded });
+
+            // 龙袍特效套装 etc/equipmenteffectset.etc
+            var (esBytes, esAdded) = MergeIndexedBlockFile(p90, p95, "etc/equipmenteffectset.etc", "[effect equipment part set]", "[/effect equipment part set]", pool, useIndexSubTag: false);
+            PutFile("etc/equipmenteffectset.etc", esBytes);
+            actions.Add(new { group = "cosmetics-sets", path = "etc/equipmenteffectset.etc", addedBlocks = esAdded });
+
+            // 附加特效注册 etc/additionaleffectlist.etc
+            var (aeBytes, aeAdded) = MergeIndexedBlockFile(p90, p95, "etc/additionaleffectlist.etc", "[effect]", "[/effect]", pool, useIndexSubTag: true);
+            PutFile("etc/additionaleffectlist.etc", aeBytes);
+            actions.Add(new { group = "cosmetics-sets", path = "etc/additionaleffectlist.etc", addedBlocks = aeAdded });
+
+            // etc/equipmentaniscript.etc
+            if (p90.Contains("etc/equipmentaniscript.etc") && !p95.Contains("etc/equipmentaniscript.etc"))
+            {
+                PutFile("etc/equipmentaniscript.etc", ImportAuto(p90, "etc/equipmentaniscript.etc", pool, out int dt), dt);
+                actions.Add(new { group = "cosmetics-sets", path = "etc/equipmentaniscript.etc", action = "added" });
+            }
+
+            // 批量导入 90 独有动画/特效/套装定义文件（保留原 DataType：token 脚本自动重映射字符串池，二进制/文本直拷）
+            string[] assetPrefixes =
+            [
+                "cxxweapon115/",
+                "uniquebeast/",
+                "etc/cxx_artifact_ui_20261117/",
+                "event/cxx115_import/",
+                "live/cxx115_import/",
+                "passiveobject/cxxweapon115/",
+                "equipment/character/partset/cxx",
+                "equipment/cxx115_import/avatar115/partset/"
+            ];
+            int copiedAssets = 0;
+            foreach (var f in p90.Files)
+            {
+                if (p95.Contains(f.Path)) continue;
+                bool match = false;
+                foreach (string pref in assetPrefixes)
+                {
+                    if (f.Path.StartsWith(pref, StringComparison.OrdinalIgnoreCase)) { match = true; break; }
+                }
+                if (!match) continue;
+                byte[] data = f.DataType == 1 ? FusionAudit.RemapTokens(p90, f.Path, pool) : p90.ReadRaw(f.Path);
+                PutFile(f.Path, data, f.DataType);
+                copiedAssets++;
+            }
+            actions.Add(new { group = "cosmetics-assets", copiedFiles = copiedAssets });
+
+            // 注册 2 个 passiveobject/cxxweapon115/ 对象到 passiveobject/passiveobject.lst
+            var po90 = FusionAudit.ParseLst(p90, "passiveobject/passiveobject.lst");
+            var po95 = FusionAudit.ParseLst(p95, "passiveobject/passiveobject.lst");
+            var addedPo = new List<(int Id, string RelPath)>();
+            foreach (var kv in po90.OrderBy(x => x.Key))
+            {
+                if (!po95.ContainsKey(kv.Key) && kv.Value.Contains("cxx", StringComparison.OrdinalIgnoreCase))
+                    addedPo.Add((kv.Key, kv.Value));
+            }
+            if (addedPo.Count > 0)
+            {
+                PutFile("passiveobject/passiveobject.lst",
+                    FusionAudit.BuildLstWithAppendedEntries(p95, "passiveobject/passiveobject.lst", addedPo, pool));
+                actions.Add(new { group = "cosmetics-assets", path = "passiveobject/passiveobject.lst", added = addedPo.Count });
+            }
+        }
+
+        // 3.5.5 安徒恩团本翻牌奖励改造（保留 95 的 privilege_card 与副本定义，仅替换 party_card/pcroom_card/squad_item；
+        // 卢克保留 95 原生不渝之咏 10308807 结构以免破坏 LukeResourceRewards 校验，二阶段额外代币券礼盒 840266003 由服务端 OpsRules 发放）
+        {
+            const string raidPath = "etc/raid/anton.etc";
+            if (p90.Contains(raidPath) && p95.Contains(raidPath))
+            {
+                var (rBytes, rPhases) = MergeRaidStateRewards(p90, p95, raidPath, pool, allValidItemIds);
+                PutFile(raidPath, rBytes);
+                actions.Add(new { group = "raid-rewards", path = raidPath, mergedPhases = rPhases });
+            }
         }
 
         // =========================================================================
@@ -538,5 +695,437 @@ internal static class FusionBuilder
             toks.RemoveRange(r.Start, r.End - r.Start);
         var remapped = RemapSlice(source, toks, 0, toks.Count, pool);
         return SerializeTokens(remapped);
+    }
+
+    // =========================================================================
+    // 商城 / 积分商城 / 30天黑钻 / 套装特效 / 团本翻牌 深度 Token 级融合辅助
+    // =========================================================================
+
+    private static readonly (string Name, int Width, int PriceOffset)[] AllCashShopSections =
+    [
+        ("item", 9, 5), ("item etc", 9, 5), ("premium", 9, 5), ("creature", 9, 5), ("coin", 9, 5),
+        ("material", 9, 5), ("recoveryitem", 9, 5), ("item event", 9, 5),
+        ("item event second category", 9, 5), ("community item", 9, 5), ("communityitem", 9, 5),
+        ("regular item", 9, 5), ("regularitem", 9, 5),
+        ("item mod or ext", 9, 5), ("privilege service", 9, 5),
+        ("selectable character premium", 9, 5), ("charac premium package", 9, 2),
+        ("package", 11, 4), ("regular package", 11, 4), ("community package", 11, 4),
+        ("avatar dye", 9, 5), ("visual", 8, 5), ("avatar", 6, 5)
+    ];
+
+    private static HashSet<int> CollectShopAndRaidReferencedItemIds(PvfArchive p90, bool includeCashShopCosmetics = true)
+    {
+        var ids = new HashSet<int>();
+
+        void ScanShopFile(string path, (string Name, int Width)[] sections)
+        {
+            if (!p90.Contains(path)) return;
+            var toks = ReadTokenList(p90, path);
+            foreach (var (sec, width) in sections)
+            {
+                var r = FindBlockRange(p90, toks, "[" + sec + "]");
+                if (r is not { } rng) continue;
+                int bodyStart = rng.Start + 1;
+                int bodyEnd = rng.End - 1;
+                if (bodyEnd <= bodyStart || (bodyEnd - bodyStart) % width != 0) continue;
+                for (int i = bodyStart; i + width <= bodyEnd; i += width)
+                {
+                    if (toks[i].Type == 0 && toks[i].Value > 0 && toks[i + 1].Type == 0 && toks[i + 1].Value > 0)
+                        ids.Add(toks[i + 1].Value);
+                }
+            }
+        }
+
+        // 积分商城
+        ScanShopFile("etc/mileageshop_chn.etc", [("item", 9)]);
+
+        // 点券商城
+        (string, int)[] ceraSections = includeCashShopCosmetics
+            ? [("item", 9), ("premium", 9), ("material", 9), ("recoveryitem", 9), ("package", 11), ("regular package", 11), ("avatar", 6)]
+            : [("item", 9), ("premium", 9), ("material", 9), ("recoveryitem", 9)];
+        ScanShopFile("etc/cerashop.etc", ceraSections);
+        ScanShopFile("etc/eventcharacter/cerashop.etc", ceraSections);
+
+        // 安徒恩 & 卢克团本 [STATE REWARD] 翻牌奖励物品 ID
+        foreach (string raidPath in new[] { "etc/raid/anton.etc", "etc/raid/luke/luke.etc" })
+        {
+            if (!p90.Contains(raidPath)) continue;
+            var toks = ReadTokenList(p90, raidPath);
+            for (int i = 0; i + 4 < toks.Count; i++)
+            {
+                if (toks[i].Type == 3 &&
+                    string.Equals(p90.ResolveString(toks[i].Value), "[STATE REWARD]", StringComparison.OrdinalIgnoreCase) &&
+                    toks[i + 1].Type is 6 or 8 &&
+                    toks[i + 4].Type == 0 && toks[i + 4].Value > 0)
+                {
+                    ids.Add(toks[i + 4].Value);
+                }
+            }
+        }
+
+        return ids;
+    }
+
+    private static IEnumerable<int> CollectBoxChildItemIds(PvfArchive p90, string path)
+    {
+        var toks = ReadTokenList(p90, path);
+        bool inBoxData = false;
+        for (int i = 0; i < toks.Count; i++)
+        {
+            if (toks[i].Type == 3)
+            {
+                string tag = p90.ResolveString(toks[i].Value).ToLowerInvariant();
+                if (tag is "[package data]" or "[booster random]" or "[booster select category]" or "[booster info]" or "[stackable]" or "[avatar]" or "[special avatar]" or "[equipment]" or "[creature]")
+                    inBoxData = true;
+                else if (tag.StartsWith("[/", StringComparison.Ordinal))
+                    inBoxData = false;
+                continue;
+            }
+            if (inBoxData && toks[i].Type == 0 && toks[i].Value >= 100000)
+                yield return toks[i].Value;
+        }
+    }
+
+    private static byte[] MergePremiumBlackDiamond900000030(PvfArchive p95, string path, ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        var t95 = ReadTokenList(p95, path);
+        // 若已存在 900000030 则保持不变
+        for (int i = 0; i < t95.Count; i++)
+            if (t95[i].Type == 0 && t95[i].Value == 900000030)
+                return SerializeTokens(t95);
+
+        // 定位 [type] 56 段并在紧邻下一个 [type] 之前插入 [item] 900000030 [term] 30 [/term] [/item]
+        int type56Idx = -1;
+        for (int i = 0; i + 1 < t95.Count; i++)
+        {
+            if (t95[i].Type == 3 &&
+                string.Equals(p95.ResolveString(t95[i].Value), "[type]", StringComparison.OrdinalIgnoreCase) &&
+                t95[i + 1].Type == 0 && t95[i + 1].Value == 56)
+            {
+                type56Idx = i;
+                break;
+            }
+        }
+        if (type56Idx < 0)
+            throw new InvalidDataException("95 etc/premiumlist_new.etc 未找到 [type] 56 黑钻契约段");
+
+        int insertAt = t95.Count;
+        for (int i = type56Idx + 2; i < t95.Count; i++)
+        {
+            if (t95[i].Type == 3 && string.Equals(p95.ResolveString(t95[i].Value), "[type]", StringComparison.OrdinalIgnoreCase))
+            {
+                insertAt = i;
+                break;
+            }
+        }
+
+        var inject = new List<(byte Type, int Value)>
+        {
+            (3, pool.GetOrAddScriptString("[item]")),
+            (0, 900000030),
+            (3, pool.GetOrAddScriptString("[term]")),
+            (0, 30),
+            (3, pool.GetOrAddScriptString("[/term]")),
+            (3, pool.GetOrAddScriptString("[/item]"))
+        };
+        t95.InsertRange(insertAt, inject);
+        return SerializeTokens(t95);
+    }
+
+    private static (byte[] Data, int AddedCount, HashSet<int> UsedCids) MergeMileageShop(
+        PvfArchive p90,
+        PvfArchive p95,
+        string path,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        HashSet<int> allValidItemIds)
+    {
+        var t90 = ReadTokenList(p90, path);
+        var t95 = ReadTokenList(p95, path);
+        var r90 = FindBlockRange(p90, t90, "[item]") ?? throw new InvalidDataException("90 积分商城缺少 [item]");
+        var r95 = FindBlockRange(p95, t95, "[item]") ?? throw new InvalidDataException("95 积分商城缺少 [item]");
+
+        const int width = 9;
+        var usedCids = new HashSet<int>();
+        for (int i = r95.Start + 1; i + width <= r95.End - 1; i += width)
+        {
+            if (t95[i].Type == 0 && t95[i].Value > 0)
+                usedCids.Add(t95[i].Value);
+        }
+
+        // 同时收集 95 普通商城全部商品号，确保积分商城新增项绝不与普通商城冲突（CashShopCatalog 硬约束）
+        var main95Cids = CollectAllCeraShopCids(p95, "etc/(r)cerashop.etc");
+
+        var toAppend = new List<(byte Type, int Value)>();
+        int added = 0;
+        for (int i = r90.Start + 1; i + width <= r90.End - 1; i += width)
+        {
+            if (t90[i].Type != 0 || t90[i + 1].Type != 0) continue;
+            int cid = t90[i].Value;
+            int iid = t90[i + 1].Value;
+            int mileagePrice = t90[i + 4].Type == 0 ? t90[i + 4].Value : -1;
+            if (cid <= 0 || iid <= 0 || mileagePrice < 0) continue;
+            if (!allValidItemIds.Contains(iid)) continue;
+            if (main95Cids.Contains(cid) || !usedCids.Add(cid)) continue;
+
+            toAppend.AddRange(RemapSlice(p90, t90, i, i + width, pool));
+            added++;
+        }
+
+        t95.InsertRange(r95.End - 1, toAppend);
+        return (SerializeTokens(t95), added, usedCids);
+    }
+
+    private static HashSet<int> CollectAllCeraShopCids(PvfArchive arc, string path)
+    {
+        var cids = new HashSet<int>();
+        if (!arc.Contains(path)) return cids;
+        var toks = ReadTokenList(arc, path);
+        foreach (var (sec, width, _) in AllCashShopSections)
+        {
+            var r = FindBlockRange(arc, toks, "[" + sec + "]");
+            if (r is not { } rng) continue;
+            int bodyStart = rng.Start + 1;
+            int bodyEnd = rng.End - 1;
+            if (bodyEnd <= bodyStart || (bodyEnd - bodyStart) % width != 0) continue;
+            for (int i = bodyStart; i + width <= bodyEnd; i += width)
+                if (toks[i].Type == 0 && toks[i].Value > 0)
+                    cids.Add(toks[i].Value);
+        }
+        // 也保护 [buy restrict item] 提到的商品号（5-tuple: restrictId, commodityId, period, max, scope）
+        var br = FindBlockRange(arc, toks, "[buy restrict item]");
+        if (br is { } brRng)
+        {
+            for (int i = brRng.Start + 1; i + 5 <= brRng.End - 1; i += 5)
+                if (toks[i + 1].Type == 0 && toks[i + 1].Value > 0)
+                    cids.Add(toks[i + 1].Value);
+        }
+        return cids;
+    }
+
+    private static (byte[] Data, Dictionary<string, int> Stats) MergeCeraShop(
+        PvfArchive p90,
+        PvfArchive p95,
+        string path90,
+        string path95,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        HashSet<int> allValidItemIds,
+        HashSet<int> reservedMileageCids,
+        bool includeCosmetics)
+    {
+        var t90 = ReadTokenList(p90, path90);
+        var t95 = ReadTokenList(p95, path95);
+
+        // 保护 95 已有全部商品号 + 积分商城商品号，杜绝跨区/跨商城重复
+        var usedCids = CollectAllCeraShopCids(p95, path95);
+        usedCids.UnionWith(reservedMileageCids);
+
+        (string Name, int Width, int PriceOffset)[] targetSections = includeCosmetics
+            ? [("item", 9, 5), ("premium", 9, 5), ("material", 9, 5), ("recoveryitem", 9, 5), ("package", 11, 4), ("regular package", 11, 4), ("avatar", 6, 5)]
+            : [("item", 9, 5), ("premium", 9, 5), ("material", 9, 5), ("recoveryitem", 9, 5)];
+
+        var stats = new Dictionary<string, int>();
+        foreach (var (sec, width, priceOff) in targetSections)
+        {
+            string openTag = "[" + sec + "]";
+            var r90 = FindBlockRange(p90, t90, openTag);
+            var r95 = FindBlockRange(p95, t95, openTag);
+            if (r90 is not { } rng90 || r95 is not { } rng95) continue;
+
+            int b90Start = rng90.Start + 1, b90End = rng90.End - 1;
+            int b95Start = rng95.Start + 1, b95End = rng95.End - 1;
+            if (b90End <= b90Start || (b90End - b90Start) % width != 0) continue;
+            if (b95End > b95Start && (b95End - b95Start) % width != 0) continue;
+
+            var toAppend = new List<(byte Type, int Value)>();
+            int added = 0;
+            for (int i = b90Start; i + width <= b90End; i += width)
+            {
+                if (t90[i].Type != 0 || t90[i + 1].Type != 0 || t90[i + priceOff].Type != 0) continue;
+                int cid = t90[i].Value;
+                int iid = t90[i + 1].Value;
+                int price = t90[i + priceOff].Value;
+                if (cid <= 0 || iid <= 0) continue;
+                if (!allValidItemIds.Contains(iid)) continue;
+                if (price < (sec == "avatar" ? -1 : 0)) continue;
+                if (sec == "avatar" && (t90[i + 2].Type != 0 || t90[i + 2].Value is < 1 or > 255)) continue;
+                if (width == 9 && (t90[i + 3].Type != 0 || t90[i + 3].Value < 0)) continue;
+                if (!usedCids.Add(cid)) continue;
+
+                toAppend.AddRange(RemapSlice(p90, t90, i, i + width, pool));
+                added++;
+            }
+
+            if (toAppend.Count > 0)
+            {
+                // 追加到区块末尾：DFO 商城逆序渲染，使 90 定制商品展示在各页签最前列！
+                t95.InsertRange(b95End, toAppend);
+                stats[sec] = added;
+            }
+        }
+
+        return (SerializeTokens(t95), stats);
+    }
+
+    private static (byte[] Data, int AddedBlocks) MergeIndexedBlockFile(
+        PvfArchive p90,
+        PvfArchive p95,
+        string path,
+        string openTag,
+        string closeTag,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        bool useIndexSubTag)
+    {
+        var t90 = ReadTokenList(p90, path);
+        var t95 = ReadTokenList(p95, path);
+
+        List<(int Id, int Start, int End)> ParseBlocks(PvfArchive arc, List<(byte Type, int Value)> toks)
+        {
+            var list = new List<(int, int, int)>();
+            for (int i = 0; i < toks.Count; i++)
+            {
+                if (toks[i].Type != 3 || !string.Equals(arc.ResolveString(toks[i].Value), openTag, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int end = -1;
+                for (int j = i + 1; j < toks.Count; j++)
+                {
+                    if (toks[j].Type == 3 && string.Equals(arc.ResolveString(toks[j].Value), closeTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        end = j + 1;
+                        break;
+                    }
+                }
+                if (end < 0) break;
+
+                int id = -1;
+                if (!useIndexSubTag)
+                {
+                    if (i + 1 < end && toks[i + 1].Type == 0)
+                        id = toks[i + 1].Value;
+                }
+                else
+                {
+                    for (int k = i + 1; k + 1 < end; k++)
+                    {
+                        if (toks[k].Type == 3 &&
+                            string.Equals(arc.ResolveString(toks[k].Value), "[index]", StringComparison.OrdinalIgnoreCase) &&
+                            toks[k + 1].Type == 0)
+                        {
+                            id = toks[k + 1].Value;
+                            break;
+                        }
+                    }
+                }
+                if (id >= 0) list.Add((id, i, end));
+                i = end - 1;
+            }
+            return list;
+        }
+
+        var existingIds = ParseBlocks(p95, t95).Select(b => b.Id).ToHashSet();
+        int added = 0;
+        foreach (var (id, start, end) in ParseBlocks(p90, t90))
+        {
+            if (!existingIds.Add(id)) continue;
+            t95.AddRange(RemapSlice(p90, t90, start, end, pool));
+            added++;
+        }
+
+        return (SerializeTokens(t95), added);
+    }
+
+    private static byte[] ImportAuto(PvfArchive p90, string path, ProtectedPvfWriter.StringPoolBuilder pool, out int dataType)
+    {
+        var entry = p90.Files.First(f => f.Path.Equals(PvfArchive.NormalizePath(path), StringComparison.OrdinalIgnoreCase));
+        dataType = entry.DataType;
+        return dataType == 1 ? FusionAudit.RemapTokens(p90, path, pool) : p90.ReadRaw(path);
+    }
+
+    private static (byte[] Data, int MergedPhases) MergeRaidStateRewards(
+        PvfArchive p90,
+        PvfArchive p95,
+        string path,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        HashSet<int> allValidItemIds)
+    {
+        var t90 = ReadTokenList(p90, path);
+        var t95 = ReadTokenList(p95, path);
+
+        // 仅提取正常 [PHASE]（不含 95 新增的 [SINGLE PHASE] 引导模式）内的 [CLEAR REWARD ITEM] 区块
+        static List<(int Start, int End)> FindPhaseClearRewardBlocks(PvfArchive arc, List<(byte Type, int Value)> toks)
+        {
+            var result = new List<(int, int)>();
+            bool inNormalPhase = false;
+            for (int i = 0; i < toks.Count; i++)
+            {
+                if (toks[i].Type != 3) continue;
+                string tag = arc.ResolveString(toks[i].Value).Trim();
+                if (tag.Equals("[PHASE]", StringComparison.OrdinalIgnoreCase)) { inNormalPhase = true; continue; }
+                if (tag.Equals("[/PHASE]", StringComparison.OrdinalIgnoreCase)) { inNormalPhase = false; continue; }
+                if (!inNormalPhase) continue;
+                if (tag.Equals("[CLEAR REWARD ITEM]", StringComparison.OrdinalIgnoreCase))
+                {
+                    for (int j = i + 1; j < toks.Count; j++)
+                    {
+                        if (toks[j].Type == 3 && arc.ResolveString(toks[j].Value).Trim().Equals("[/CLEAR REWARD ITEM]", StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.Add((i, j + 1));
+                            i = j;
+                            break;
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+
+        static List<(string Key, int ItemId, List<(byte Type, int Value)> Slice)> ParseStateRewards(
+            PvfArchive arc, List<(byte Type, int Value)> toks, int blockStart, int blockEnd)
+        {
+            var rows = new List<(string, int, List<(byte, int)>)>();
+            for (int i = blockStart + 1; i < blockEnd - 1; i++)
+            {
+                if (toks[i].Type != 3 || !arc.ResolveString(toks[i].Value).Trim().Equals("[STATE REWARD]", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int next = i + 1;
+                while (next < blockEnd - 1 && toks[next].Type != 3) next++;
+                string key = (i + 1 < next && toks[i + 1].Type is 6 or 8) ? arc.ResolveString(toks[i + 1].Value).Trim() : "";
+                int itemId = (i + 4 < next && toks[i + 4].Type == 0) ? toks[i + 4].Value : 0;
+                rows.Add((key, itemId, toks.GetRange(i, next - i)));
+                i = next - 1;
+            }
+            return rows;
+        }
+
+        var blocks90 = FindPhaseClearRewardBlocks(p90, t90);
+        var blocks95 = FindPhaseClearRewardBlocks(p95, t95);
+        int count = Math.Min(blocks90.Count, blocks95.Count);
+        var replacedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "party_card", "pcroom_card", "squad_item" };
+
+        // 逆序替换以防索引漂移
+        int mergedPhases = 0;
+        for (int p = count - 1; p >= 0; p--)
+        {
+            var rows90 = ParseStateRewards(p90, t90, blocks90[p].Start, blocks90[p].End)
+                .Where(r => replacedKeys.Contains(r.Key) && allValidItemIds.Contains(r.ItemId))
+                .ToList();
+            if (rows90.Count == 0) continue;
+
+            var rows95Keep = ParseStateRewards(p95, t95, blocks95[p].Start, blocks95[p].End)
+                .Where(r => !replacedKeys.Contains(r.Key))
+                .ToList();
+
+            var newBlock = new List<(byte Type, int Value)> { t95[blocks95[p].Start] };
+            foreach (var r in rows90)
+                newBlock.AddRange(RemapSlice(p90, r.Slice, 0, r.Slice.Count, pool));
+            foreach (var r in rows95Keep)
+                newBlock.AddRange(r.Slice);
+            newBlock.Add(t95[blocks95[p].End - 1]);
+
+            t95.RemoveRange(blocks95[p].Start, blocks95[p].End - blocks95[p].Start);
+            t95.InsertRange(blocks95[p].Start, newBlock);
+            mergedPhases++;
+        }
+
+        return (SerializeTokens(t95), mergedPhases);
     }
 }

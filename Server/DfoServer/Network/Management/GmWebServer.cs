@@ -15,7 +15,11 @@ namespace DfoServer.Network.Management;
 internal sealed record GmWebStatus(int Pid, DateTimeOffset StartedAt, int ChannelPort, int GamePort, int GmPort, int GmWebPort,
     string PvfPath, string DataDirectory, int Online, long? MemoryBytes = null);
 internal sealed record GmWebAccount(string Account, bool Disabled, long Revision, int Characters);
+internal sealed record GmWebAccountDetail(string Account, bool Disabled, long Revision, int Characters, int Cera, int TokenCera, bool Online);
 internal sealed record GmWebCharacter(int Id, int Slot, string Name, int Job, int GrowType, int Level, long Gold, long Revision);
+internal sealed record GmWebAllCharacter(string Account, int Id, int Slot, string Name, int Job, int GrowType, int Level, long Gold, long Revision, bool Online);
+internal sealed record GmBatchMailItem(int ItemId, int Count = 1, int Upgrade = 0, int Refine = 0, string? Amp = null, int? Quality = null, bool? Unseal = null, bool? ClearPeriod = null);
+internal sealed record GmBatchMailRequest(string? Account, string? Name, bool OnlineOnly, string? Title, string? Body, long Gold, GmBatchMailItem[]? Items, bool? Confirm);
 
 // GM 站点读取服务进程内数据的窄接口；由 ServerRuntime 用同一份已加载资源与存档实现。
 internal interface IGmWebData
@@ -23,7 +27,13 @@ internal interface IGmWebData
     GmWebStatus Status();
     OnlineCharacterView[] Online();
     GmWebAccount[] Accounts();
+    GmWebAccountDetail[] AccountsDetailed() => Accounts().Select(a => new GmWebAccountDetail(a.Account, a.Disabled, a.Revision, a.Characters, 0, 0, false)).ToArray();
     GmWebCharacter[]? Characters(string account);
+    GmWebAllCharacter[] AllCharacters() => [];
+    string[] ReadPrivilegeAccounts() => [];
+    string[] SavePrivilegeAccounts(string[] accounts) => [];
+    object ReadPowerRankings(int limit) => Array.Empty<object>();
+    object DeliverBatchMail(GmBatchMailRequest request) => throw new InvalidOperationException("当前服务未装配批量邮件");
     // 经服务进程内的开发 GM 执行器运行一行命令（与 --gm-port 同一入口，在线角色走原 owner 的在线提交路径）。
     string Command(string line);
     Task<object> ManageInventoryAsync(Infrastructure.GmInventoryChange change) =>
@@ -144,6 +154,8 @@ internal static partial class GmWebServer
         app.MapGet("/api/status", () => Results.Json(data.Status()));
         app.MapGet("/api/online", () => Results.Json(data.Online()));
         app.MapGet("/api/accounts", () => Results.Json(data.Accounts()));
+        app.MapGet("/api/accounts-detail", () => Results.Json(data.AccountsDetailed()));
+        app.MapGet("/api/characters-all", () => Results.Json(data.AllCharacters()));
         MapAccounts(app, data);
         app.MapGet("/api/accounts/{account}/characters", (string account) =>
             data.Characters(account) is { } rows ? Results.Json(rows) : Results.NotFound(new { error = "账号不存在" }));
@@ -279,6 +291,35 @@ internal static partial class GmWebServer
             if (text.Length > 60 || text.Any(char.IsControl)) return Bad("邮件文字无效");
             return Run(http, data, "mail-gold", b.Account, b.Name, $"mail-gold {b.Account} {b.Name} {b.Gold}", null,
                 () => data.DeliverGoldMail(b.Account, b.Name, (uint)b.Gold, text));
+        });
+        app.MapPost("/api/mail/batch", (HttpContext http, GmBatchMailRequest b) =>
+        {
+            if (b.Confirm != true) return Bad("需要二次确认");
+            if (!b.OnlineOnly && (!Token.IsMatch(b.Account ?? "") || !Token.IsMatch(b.Name ?? "")))
+                return Bad("请指定目标账号与角色名，或选择发在线玩家");
+            if (b.Gold is < 0 or > 2_000_000_000) return Bad("金币须在 0–2000000000");
+            var items = b.Items ?? [];
+            if (items.Length > 20) return Bad("单次最多 20 件附件");
+            if (b.Gold == 0 && items.Length == 0) return Bad("请至少配置金币或 1 件附件");
+            foreach (var it in items)
+            {
+                if (it.ItemId <= 0 || it.Count is < 1 or > 99999 || it.Upgrade is < 0 or > 31 || it.Refine is < 0 or > 99 ||
+                    it.Amp is not null && !Amplify.IsMatch(it.Amp) && it.Amp != "amp:0:0" ||
+                    it.Quality is < 1 or > 100)
+                    return Bad($"附件参数无效: itemId={it.ItemId}");
+            }
+            try
+            {
+                var summary = data.DeliverBatchMail(b);
+                string target = b.OnlineOnly ? "online/*" : $"{b.Account}/{b.Name}";
+                data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "mail-batch", target,
+                    $"gold={b.Gold}, items={items.Length}, title={b.Title}", true, "", "", "OK"));
+                return Results.Json(new { ok = true, data = summary });
+            }
+            catch (Exception error) when (error is InvalidOperationException or InvalidDataException or ArgumentException)
+            {
+                return Bad(error.Message);
+            }
         });
         app.MapPost("/api/kick", async (HttpContext http, KickBody b) =>
         {
