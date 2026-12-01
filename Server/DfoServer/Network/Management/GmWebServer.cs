@@ -116,7 +116,7 @@ internal static partial class GmWebServer
         });
         await using var app = builder.Build();
         using var packetRequests = new SemaphoreSlim(8, 8);
-        Map(app, data, port, clientPages);
+        Map(app, data, port, clientPages, options?.AdvertisedAddress);
         if (clientPages)
         {
             MapRecharge(app, data, options?.AllowFreeRecharge ?? true);
@@ -137,9 +137,9 @@ internal static partial class GmWebServer
     static readonly Regex Amplify = new(@"^amp:[1-4]:[0-9]{1,10}$", RegexOptions.Compiled);
     static readonly Regex Tag = new(@"^[^\s\p{C}]{1,32}$", RegexOptions.Compiled);
 
-    internal static void Map(WebApplication app, IGmWebData data, int managementPort, bool clientPages = false)
+    internal static void Map(WebApplication app, IGmWebData data, int managementPort, bool clientPages = false, string? advertisedAddress = null)
     {
-        app.Use(CreateRequestBoundary(managementPort, clientPages));
+        app.Use(CreateRequestBoundary(managementPort, clientPages, advertisedHost: advertisedAddress));
         if (managementPort == 0) return;
         app.MapGet("/api/status", () => Results.Json(data.Status()));
         app.MapGet("/api/online", () => Results.Json(data.Online()));

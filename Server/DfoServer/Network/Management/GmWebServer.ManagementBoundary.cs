@@ -10,8 +10,10 @@ internal static partial class GmWebServer
     // 与真实路由共用此委托；默认仅采信当前 Up 网卡地址，并按短周期惰性刷新，避免断网或租约收回后保留旧本机来源。
     internal static Func<HttpContext, RequestDelegate, Task> CreateRequestBoundary(int managementPort, bool clientPages,
         Func<IEnumerable<IPAddress>>? localAddresses = null, Action<string>? reportSnapshotFailure = null,
-        TimeProvider? clock = null, TimeSpan? refreshInterval = null)
+        TimeProvider? clock = null, TimeSpan? refreshInterval = null, string? advertisedHost = null)
     {
+        var advertised = !string.IsNullOrWhiteSpace(advertisedHost) && IPAddress.TryParse(advertisedHost, out var advIp)
+            ? NormalizeAddress(advIp) : null;
         var local = new HashSet<IPAddress>();
         var time = clock ?? TimeProvider.System;
         var effectiveRefresh = refreshInterval ?? (localAddresses is null ? TimeSpan.FromSeconds(30) : Timeout.InfiniteTimeSpan);
@@ -58,17 +60,20 @@ internal static partial class GmWebServer
             string host = context.Request.Host.Host;
             var peer = context.Connection.RemoteIpAddress is { } remote ? NormalizeAddress(remote) : null;
             var listener = context.Connection.LocalIpAddress is { } endpoint ? NormalizeAddress(endpoint) : null;
+            bool recharge = context.Request.Path.StartsWithSegments(RechargeRoot.TrimEnd('/'), StringComparison.Ordinal);
+            bool clientPath = clientPages && (context.Request.Path.StartsWithSegments("/client", StringComparison.Ordinal) ||
+                recharge || context.Request.Path == "/favicon.ico");
             bool loopback = peer is not null && IPAddress.IsLoopback(peer);
             bool localhost = loopback && string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
-            bool listenerHost = IPAddress.TryParse(host, out var address) && NormalizeAddress(address).Equals(listener);
-            if (!localhost && !listenerHost)
+            bool parsedHost = IPAddress.TryParse(host, out var address);
+            bool listenerHost = parsedHost && NormalizeAddress(address!).Equals(listener);
+            // 云主机 NAT 场景下，监听地址为内网 IP，客户端公开路由（如 DisplayCompat 几何同步）使用 --server-ip 声明的公网 IP 作为 Host。
+            bool advertisedClientHost = clientPath && parsedHost && advertised is not null && NormalizeAddress(address!).Equals(advertised);
+            if (!localhost && !listenerHost && !advertisedClientHost)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;
             }
-            bool recharge = context.Request.Path.StartsWithSegments(RechargeRoot.TrimEnd('/'), StringComparison.Ordinal);
-            bool clientPath = clientPages && (context.Request.Path.StartsWithSegments("/client", StringComparison.Ordinal) ||
-                recharge || context.Request.Path == "/favicon.ico");
             context.Response.Headers["Cache-Control"] = "no-store";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["Content-Security-Policy"] = clientPath

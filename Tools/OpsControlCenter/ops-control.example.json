@@ -9,6 +9,7 @@
   "publicGameIp": "127.0.0.1",
   "channelPort": 23100,
   "gamePort": 23101,
+  "nativePort": 23149,
   "channelEntryPortBase": 23105,
   "gmPort": 23102,
   "gmWebPort": 23103,

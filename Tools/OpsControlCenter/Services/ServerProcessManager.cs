@@ -94,11 +94,20 @@ public sealed class ServerProcessManager : IAsyncDisposable
             psi.ArgumentList.Add("--server-ip"); psi.ArgumentList.Add(listenIp);
             psi.ArgumentList.Add("--channel-port"); psi.ArgumentList.Add(options.ChannelPort.ToString());
             psi.ArgumentList.Add("--game-port"); psi.ArgumentList.Add(options.GamePort.ToString());
+            if (options.NativePort > 0)
+            {
+                psi.ArgumentList.Add("--native-port"); psi.ArgumentList.Add(options.NativePort.ToString());
+            }
             psi.ArgumentList.Add("--channel-entry-port-base"); psi.ArgumentList.Add(options.ChannelEntryPortBase.ToString());
             psi.ArgumentList.Add("--gm-port"); psi.ArgumentList.Add(options.GmPort.ToString());
             psi.ArgumentList.Add("--gm-web-port"); psi.ArgumentList.Add(options.GmWebPort.ToString());
             psi.ArgumentList.Add("--pvf-path"); psi.ArgumentList.Add(Path.GetFullPath(options.PvfPath));
             psi.ArgumentList.Add("--data-dir"); psi.ArgumentList.Add(dataDir);
+            string bundledWorld = Path.Combine(exeDir, "Data", "DisplayCompat.world.json");
+            if (File.Exists(bundledWorld) && !File.Exists(Path.Combine(dataDir, "DisplayCompat.world.json")))
+            {
+                psi.ArgumentList.Add("--display-world-path"); psi.ArgumentList.Add(bundledWorld);
+            }
             psi.ArgumentList.Add("--allow-free-recharge"); psi.ArgumentList.Add("Off");
             psi.ArgumentList.Add("--auto-register"); psi.ArgumentList.Add("Off");
             psi.ArgumentList.Add("--max-game-connections"); psi.ArgumentList.Add(Math.Clamp(options.MaxGameConnections, 16, 2048).ToString());

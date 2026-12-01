@@ -17,6 +17,7 @@ public sealed class OpsControlOptions
     public string PublicGameIp { get; set; } = "127.0.0.1";
     public int ChannelPort { get; set; } = 23100;
     public int GamePort { get; set; } = 23101;
+    public int NativePort { get; set; } = 23149;
     public int ChannelEntryPortBase { get; set; } = 23105;
     public int GmPort { get; set; } = 23102;
     public int GmWebPort { get; set; } = 23103;
