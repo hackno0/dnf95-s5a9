@@ -232,6 +232,15 @@ internal sealed class ChatHandler(ChatService chat, InventoryProjection? invento
             return CommandResult.Handled;
         }
 
+        // 龙袍 1~4 期游戏内快捷指令（仅普通频道，不广播）：/龙袍、/骑乘、/变身、/副本变身
+        if (send.Type == (byte)ChatRequestType.Normal && send.TargetName is null &&
+            DragonRobeProjection.IsDragonRobeChatCommand(send.Text) &&
+            context.ExecuteDragonRobeAction is { } runDragonRobe)
+        {
+            await runDragonRobe(send.Text.Trim());
+            return CommandResult.Handled;
+        }
+
         // 游戏内福利指令（仅普通频道，不广播）：/cdk <码>、/特权、/新手礼、/深渊榜、/战力榜、/帮助
         if (opsChatCommand is not null && send.Type == (byte)ChatRequestType.Normal && send.TargetName is null && IsOpsWelfareCommand(send.Text))
         {

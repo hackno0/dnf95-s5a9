@@ -485,5 +485,34 @@ internal sealed class ProtectedPvfWriter
 
         internal byte[] ToAnsiArray() => ansiStream.ToArray();
         internal byte[] ToWideArray() => wideStream.ToArray();
+
+        public bool TryResolveString(int id, out string? value)
+        {
+            if (id < 0) { value = null; return false; }
+            if ((id & 1) == 0)
+            {
+                int off = id / 2;
+                byte[] buf = ansiStream.GetBuffer();
+                int len = (int)ansiStream.Length;
+                if (off >= len) { value = null; return false; }
+                int end = off;
+                while (end < len && buf[end] != 0) end++;
+                var span = buf.AsSpan(off, end - off);
+                try { value = StrictUtf8.GetString(span); }
+                catch (DecoderFallbackException) { value = FallbackGb18030.GetString(span); }
+                return true;
+            }
+            else
+            {
+                int off = id - 1;
+                byte[] buf = wideStream.GetBuffer();
+                int len = (int)wideStream.Length;
+                if (off + 2 > len) { value = null; return false; }
+                int end = off;
+                while (end + 2 <= len && (buf[end] != 0 || buf[end + 1] != 0)) end += 2;
+                value = Encoding.Unicode.GetString(buf, off, end - off);
+                return true;
+            }
+        }
     }
 }

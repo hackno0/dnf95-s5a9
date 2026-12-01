@@ -1,3 +1,4 @@
+using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Items;
 
@@ -21,14 +22,27 @@ internal static class EquipmentProtocolWriter
     static InventoryItem[] Worn(InventorySnapshot inventory) => inventory.Items
         .Where(item => item.Position.List == InventoryListType.Equipment && item.Position.Index != 30).OrderBy(item => item.Position.Index).ToArray();
 
-    public static void Appearance(BinaryWriter writer, InventorySnapshot inventory) => Appearance(writer, inventory.Items);
+    public static void Appearance(BinaryWriter writer, InventorySnapshot inventory, Character? visualOwner = null, bool inDungeon = false) =>
+        Appearance(writer, inventory.Items, visualOwner, inDungeon);
 
-    public static void Appearance(BinaryWriter writer, IEnumerable<InventoryItem> equipment)
+    public static void Appearance(BinaryWriter writer, IEnumerable<InventoryItem> equipment, Character? visualOwner = null, bool inDungeon = false)
     {
         var items = equipment.Where(item => item.Position.List == InventoryListType.Equipment && item.Position.Index != 30).OrderBy(item => item.Position.Index).ToArray();
         writer.Write(checked((byte)items.Length));
         foreach (var item in items)
-            AppearanceEntry(writer, checked((byte)item.Position.Index), item.Core.ItemId, item);
+        {
+            byte slot = checked((byte)item.Position.Index);
+            int itemId = item.Core.ItemId;
+            int? clearOverride = null;
+            if (visualOwner is not null && slot <= 7)
+            {
+                int origClear = item.Avatar?.ClearAvatarId ?? 0;
+                DragonRobeCatalog.ResolveVisualAvatar(visualOwner, slot, itemId, origClear, inDungeon, out int visItem, out int visClear);
+                itemId = visItem;
+                if (visClear != origClear) clearOverride = visClear;
+            }
+            AppearanceEntry(writer, slot, itemId, item, clearAvatarOverride: clearOverride);
+        }
     }
 
     public static void RosterAppearance(BinaryWriter writer, IEnumerable<InventoryItem> equipment, int weaponSkin, ItemCatalog? catalog)
@@ -66,7 +80,7 @@ internal static class EquipmentProtocolWriter
     static byte PackEffect(ItemCore? core) => (byte)(((core?.Attr ?? 0) << 1) | (core is { AmplifyType: not 0 } ? 1 : 0));
 
     static void AppearanceEntry(BinaryWriter writer, byte slot, int itemId, InventoryItem? item, bool resolved = false,
-        byte? packedEffect = null)
+        byte? packedEffect = null, int? clearAvatarOverride = null)
     {
         var core = item?.Core;
         writer.Write(slot);
@@ -76,14 +90,15 @@ internal static class EquipmentProtocolWriter
         writer.Write(packedEffect ?? PackEffect(core));
         writer.Write(core?.GenuineUpgrade ?? (byte)0);
         writer.Write(core?.EmancipateLevel ?? (byte)0);
-        writer.Write(resolved ? 0 : item?.Avatar?.ClearAvatarId ?? core?.Marker16 ?? 0);
+        writer.Write(resolved ? 0 : clearAvatarOverride ?? item?.Avatar?.ClearAvatarId ?? core?.Marker16 ?? 0);
         if (slot == 9 && item?.Avatar is { ClearAvatarId: > 0 })
             ItemListProtocolWriter.WriteAvatarSockets(writer, item.Avatar);
         writer.Write(core?.EnchantCardId ?? 0);
         writer.Write(core?.EnchantUpgrade ?? (byte)0);
     }
 
-    public static void Player(BinaryWriter writer, InventorySnapshot inventory, long? utcSeconds = null)
+    public static void Player(BinaryWriter writer, InventorySnapshot inventory, long? utcSeconds = null,
+        Character? visualOwner = null, bool inDungeon = false)
     {
         long now = utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var items = Worn(inventory);
@@ -91,13 +106,18 @@ internal static class EquipmentProtocolWriter
         foreach (var item in items)
         {
             var core = item.Core;
-            writer.Write(checked((byte)item.Position.Index));
-            writer.Write(core.ItemId);
+            byte slot = checked((byte)item.Position.Index);
+            int itemId = core.ItemId;
+            int clearAvatarId = item.Avatar?.ClearAvatarId ?? 0;
+            if (visualOwner is not null && slot <= 7)
+                DragonRobeCatalog.ResolveVisualAvatar(visualOwner, slot, itemId, clearAvatarId, inDungeon, out itemId, out clearAvatarId);
+            writer.Write(slot);
+            writer.Write(itemId);
             writer.Write(item.Avatar is null ? core.Value : item.RemainingSeconds(now));
             writer.Write(core.Attr);
             writer.Write(core.Durability);
             writer.Write(core.Extension121); // 023C3BFA/023C3C08合并为u16，进入普通核心+195。
-            writer.Write(item.Avatar is { } avatar ? avatar.ClearAvatarId : (int)core.SealFlag);
+            writer.Write(item.Avatar is not null ? clearAvatarId : (int)core.SealFlag);
             if (item.Position.Index == 9 && item.Avatar is { ClearAvatarId: > 0 })
                 ItemListProtocolWriter.WriteAvatarSockets(writer, item.Avatar);
             writer.Write(core.EnchantCardId);

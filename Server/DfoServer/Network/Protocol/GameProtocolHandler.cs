@@ -188,6 +188,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         context.Death = death;
         var revival = new DungeonRevivalProjection(context, log, time);
         var disguise = new ConsumableDisguiseProjection(context, projection, log, time);
+        context.ExecuteDragonRobeAction = action => DragonRobeProjection.ExecuteAsync(context, projection, inventory, disguise, log, action, time);
         var tagRevival = new TagEvildomRevivalProjection(context, log, time);
         var tagDeadline = tagEvildomRun is null ? null : new TagEvildomDeadlineProjection(context, projection, tagEvildomRun, log, SqliteBusyRetry.IsBusy, time);
         var dailyFatigue = new ServiceDayProjection(context, log, projection, time, inventory, missionBook, pvpMissions);
@@ -432,7 +433,16 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     () => { if (session.Phase == SessionPhase.Town) projection.Refresh(context, marriageOnly: true); }),
                 guardedProbe: (opcode, body, action, guard) => sender.TryPost(0, opcode, body, action,
                     () => !connection.Stop.IsCancellationRequested && session.Ready && session.Selected is not null && guard()),
-                refreshFatigue: () => FatigueProjection.PostCurrent(context));
+                refreshFatigue: () => FatigueProjection.PostCurrent(context),
+                executeDragonRobe: async action =>
+                {
+                    await context.CommandGate.WaitAsync(connection.Stop);
+                    try
+                    {
+                        return await DragonRobeProjection.ExecuteAsync(context, projection, inventory, disguise, log, action, time);
+                    }
+                    finally { context.CommandGate.Release(); }
+                });
             nativeRegistration = native?.Register(context);
             session.SetPeerAccount(nativeRegistration?.Token ?? 0);
             adventure?.Prepare(context);

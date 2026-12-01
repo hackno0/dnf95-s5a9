@@ -524,6 +524,23 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             await context.Notify(NotiPacketType.USER_APC_INFO_TOD, DungeonDespairPackets.LocalPlayerOpponent(despair.Layer),
                 "formal_despair_local_opponent", Guard);
         if (receipt.Practice is not null) await town.PracticeEntryAsync(context, receipt, beforeInformation: true);
+        // 单人进图自动切换龙袍「(战斗)形态」（或卸下城镇骑乘），完全不改动数据库真实物品/徽章/属性。
+        if (DragonRobeCatalog.ShouldProjectBattleForm(receipt.Character, inDungeon: true) ||
+            receipt.Character.Disguise is { SourceItemId: DragonRobeCatalog.DragonRideSourceItemId })
+        {
+            var visualChar = context.Session.ReadSkillCharacter(receipt.Character);
+            await context.Notify(NotiPacketType.USERINFO,
+                TownPackets.Actor(visualChar, context.Session.ReadPvpGrade(visualChar), context.Channel,
+                    adventureName: context.Session.ReadAdventureName(), sceneState: ActorSceneState.Dungeon,
+                    premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType,
+                    marriage: context.MarriageAppearance),
+                "dragon_robe_solo_dungeon_actor", Guard);
+            if (partyStats is not null)
+                await context.Notify(NotiPacketType.USERINFO,
+                    TownPackets.Player(visualChar, partyStats.Compute(visualChar),
+                        context.Session.ReadAdventureLevel(), context.Channel, sceneState: ActorSceneState.Dungeon),
+                    "dragon_robe_solo_dungeon_player", Guard);
+        }
         if (receipt.Monsters.Altar is not null)
             await context.Notify(NotiPacketType.BLOOD_INFO, DungeonAltarPackets.Information(receipt.Entry), "formal_altar_information", Guard);
         else

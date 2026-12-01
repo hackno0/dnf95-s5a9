@@ -285,7 +285,7 @@ internal sealed partial class GameSession
                         { Character = restored.Character, ChangedSlots = restored.Inventory.ChangedSlots };
                 }
                 else if (current.RewardCommit.Character is { } updated)
-                    Selected = updated with { WeddingHall = capture.Character.WeddingHall, Disguise = capture.Character.Disguise };
+                    Selected = updated with { WeddingHall = capture.Character.WeddingHall, Disguise = capture.Character.Disguise, DragonRobe = capture.Character.DragonRobe };
                 return new EvildomWarRewardReceipt(current, owner.Generation, current.RewardCommit);
             });
         }

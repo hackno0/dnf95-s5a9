@@ -173,6 +173,15 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
 
     public bool Disconnect(string account) => online.Disconnect(account);
 
+    public async Task<(bool Ok, string Message)> ExecuteDragonRobeActionAsync(string account, string action)
+    {
+        var conn = online.FindConnectionByAccount(account);
+        if (conn?.ExecuteDragonRobe is not { } run)
+            return (false, "当前账号未登录游戏世界，请先进入城镇后再触发龙袍热键。");
+        string msg = await run(action);
+        return (true, msg);
+    }
+
     string QuickPath => Path.Combine(options.DataDirectory, "gm-quick-items.json");
     readonly object quickGate = new();
 

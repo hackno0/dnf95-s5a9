@@ -875,6 +875,28 @@ app.MapPost("/api/public/privilege/claim", async (HttpContext ctx, PublicClaimRe
     return Results.Json(ok ? new { ok = true, message = msg } : new { ok = false, error = msg }, statusCode: ok ? 200 : 400);
 });
 
+// 玩家登录器零注入龙袍热键通道（Alt+1 战斗形态 / Alt+2 城镇骑乘 / Alt+3 进图自动变身开关）
+app.MapPost("/api/public/dragon-action", async (HttpContext ctx, PublicDragonActionReq req, DfoGmProxy proxy, CancellationToken ct) =>
+{
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    string action = (req.Action ?? "").Trim().ToLowerInvariant();
+    if (!accountRegex.IsMatch(acct) || action is not ("ride" or "town_battle" or "dungeon_battle" or "status"))
+        return Results.Json(new { ok = false, error = "龙袍请求参数无效" }, statusCode: 400);
+    if (!ValidatePlayerToken(ctx, acct))
+        return Results.Json(new { ok = false, error = "登录态已过期，请在登录器重新验证账号" }, statusCode: 401);
+
+    var (ok, detail) = await proxy.PostJsonAsync("/api/dragon/action", new { account = acct, action }, ct);
+    string msg = detail;
+    try
+    {
+        using var doc = JsonDocument.Parse(detail);
+        if (doc.RootElement.TryGetProperty("message", out var m) && m.GetString() is { Length: > 0 } s) msg = s;
+        else if (doc.RootElement.TryGetProperty("error", out var e) && e.GetString() is { Length: > 0 } es) msg = es;
+    }
+    catch (JsonException) { }
+    return Results.Json(new { ok, message = msg }, statusCode: ok ? 200 : 400);
+});
+
 // 仅允许本机回环调用（由 DfoServer 聊天指令 /cdk、/特权、/新手礼、/深渊榜、/战力榜 内部触发）
 app.MapPost("/api/internal/player-command", async (HttpContext ctx, InternalPlayerCmdReq req, DfoGmProxy proxy, ActivitySchedulerService sched, CancellationToken ct) =>
 {
@@ -958,6 +980,7 @@ public sealed record PublicRegisterReq(string? Account, string? Password, string
 public sealed record PublicLoginReq(string? Account, string? Password);
 public sealed record PublicRedeemReq(string? Account, string? CharacterName, string? Code);
 public sealed record PublicClaimReq(string? Account, string? CharacterName);
+public sealed record PublicDragonActionReq(string? Account, string? Action);
 public sealed record InternalPlayerCmdReq(string? Account, string? CharacterName, string? Command);
 public sealed record MailTargetSpec(string Account, string Name);
 public sealed record AdminBatchMailReq(MailTargetSpec[]? Targets, bool OnlineOnly, string? Title, string? Body, uint Gold, CdkItemSpec[]? Items);

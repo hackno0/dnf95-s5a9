@@ -20,6 +20,9 @@ internal sealed record Character(ushort Id, ushort Slot, string Name, long Revis
     // 仅当前选角的城镇形态；不保存到角色库，也不继承到重登后的角色。
     [System.Text.Json.Serialization.JsonIgnore]
     public ConsumableDisguiseAppearance? Disguise { get; init; }
+    // 仅当前选角的神器龙袍形态偏好；不保存到角色库，不递增角色 revision。
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DragonRobeVisualState? DragonRobe { get; init; }
     public uint CloneTitleItemId { get; init; }
     // 被其他角色拉黑后的有效计分，不是本人黑名单条目数；客户端据此选择惩罚称号。
     public int BlacklistCount { get; init; }

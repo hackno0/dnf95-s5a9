@@ -43,7 +43,8 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
                 sceneState: inDungeon ? ActorSceneState.Dungeon : ActorSceneState.Town,
                 premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), action + "_actor", canSend);
         await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Player(character, stats.Compute(character), context.Session.ReadAdventureLevel(), context.Channel),
+            TownPackets.Player(character, stats.Compute(character), context.Session.ReadAdventureLevel(), context.Channel,
+                sceneState: inDungeon ? ActorSceneState.Dungeon : ActorSceneState.Town),
             action + "_player", canSend);
         context.Owner.Execute(() =>
         {

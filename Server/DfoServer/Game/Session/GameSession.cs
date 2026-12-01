@@ -368,7 +368,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
         if (Selected is { } currentSelected && currentSelected.Id == updated.Id)
         {
             InvalidateImageCommunication();
-            Selected = updated with { WeddingHall = currentSelected.WeddingHall, Disguise = currentSelected.Disguise };
+            Selected = updated with { WeddingHall = currentSelected.WeddingHall, Disguise = currentSelected.Disguise, DragonRobe = currentSelected.DragonRobe };
             completed = DfoServer.Game.Quests.QuestEligibility.Completed(Selected);
         }
         else if (request.Field == CharacterProgressField.ExpertContract && Selected is { } selected)
@@ -403,7 +403,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             if (Selected is { } currentSelected && currentSelected.Id == updated.Id)
             {
                 InvalidateImageCommunication();
-                Selected = updated with { WeddingHall = currentSelected.WeddingHall, Disguise = currentSelected.Disguise };
+                Selected = updated with { WeddingHall = currentSelected.WeddingHall, Disguise = currentSelected.Disguise, DragonRobe = currentSelected.DragonRobe };
             }
             return updated;
         });

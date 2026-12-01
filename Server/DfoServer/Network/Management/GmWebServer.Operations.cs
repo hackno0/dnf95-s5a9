@@ -35,6 +35,7 @@ internal static partial class GmWebServer
     internal sealed record VaultGoldBody(string Account, string Name, string Op, long Amount, bool? Confirm);
     internal sealed record AccountCurrencyBody(string Account, string Key, string Op, long Amount, bool? Confirm);
     internal sealed record EquipSlotsBody(string Account, string Name, int Flags, bool? ReturnFirst, bool? Confirm);
+    internal sealed record DragonActionBody(string Account, string Action);
 
     static bool ValidSetMembers(int[]? members) => members is { Length: >= 2 and <= 20 } && members.All(id => id > 0) && members.Distinct().Count() == members.Length;
 
@@ -221,6 +222,15 @@ internal static partial class GmWebServer
             return Results.Json(result);
         });
         MapEvents(app, data);
+
+        // 龙袍 1~4 期零注入在线热键接口（由 OpsControlCenter 验证玩家账号凭据后转发）
+        app.MapPost("/api/dragon/action", async (DragonActionBody b) =>
+        {
+            if (string.IsNullOrWhiteSpace(b.Account) || !Token.IsMatch(b.Account)) return Bad("账号无效");
+            if (string.IsNullOrWhiteSpace(b.Action) || b.Action.Length > 32) return Bad("龙袍指令无效");
+            var (ok, message) = await data.ExecuteDragonRobeActionAsync(b.Account.Trim(), b.Action.Trim());
+            return Results.Json(new { ok, message });
+        });
 
         // 账号钱包由同账号角色共享：取该账号第一个角色作为入口，并要求货币确实是账号级。
         app.MapPost("/api/account-currency", (HttpContext http, AccountCurrencyBody b) =>

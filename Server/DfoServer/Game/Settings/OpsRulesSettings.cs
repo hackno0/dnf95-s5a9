@@ -40,7 +40,8 @@ internal sealed record OpsServerSettings(
     bool NpcPetSell = true,
     bool AllowMailDiscard = true,
     int DailyCharacterLimit = -1,
-    int PartyMonsterExpPercent = 100)
+    int PartyMonsterExpPercent = 100,
+    bool DragonRobeEffectsEnabled = false)
 {
     public int[] EffectiveEpicCeraRewards => EpicCeraRewards is { Length: > 0 } arr ? arr : [50, 55, 60, 65, 70, 75, 80];
 
@@ -259,7 +260,8 @@ internal sealed record OpsRulesDocument(
             NpcPetSell: true,
             AllowMailDiscard: true,
             DailyCharacterLimit: -1,
-            PartyMonsterExpPercent: 100),
+            PartyMonsterExpPercent: 100,
+            DragonRobeEffectsEnabled: true),
         new OpsPrivilegeCardSettings(
             Enabled: true,
             AccountShared: true,

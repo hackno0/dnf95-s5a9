@@ -43,7 +43,7 @@ internal static class FusionBuilder
 
         var replacements = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var appends = new List<ProtectedPvfWriter.AppendEntry>();
-        var appendedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var appendedIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var actions = new List<object>();
 
         void PutFile(string normPath, byte[] raw, int dataType = 1)
@@ -53,10 +53,23 @@ internal static class FusionBuilder
             {
                 replacements[normPath] = raw;
             }
-            else if (appendedPaths.Add(normPath))
+            else if (appendedIndex.TryGetValue(normPath, out int existingIdx))
             {
+                appends[existingIdx] = new(normPath, raw, dataType);
+            }
+            else
+            {
+                appendedIndex[normPath] = appends.Count;
                 appends.Add(new(normPath, raw, dataType));
             }
+        }
+
+        byte[]? GetPendingBytes(string normPath)
+        {
+            normPath = PvfArchive.NormalizePath(normPath);
+            if (replacements.TryGetValue(normPath, out var rep)) return rep;
+            if (appendedIndex.TryGetValue(normPath, out int idx)) return appends[idx].Data;
+            return null;
         }
 
         // =========================================================================
@@ -335,6 +348,7 @@ internal static class FusionBuilder
             [
                 "cxxweapon115/",
                 "uniquebeast/",
+                "monster/goblin/cxx_",
                 "etc/cxx_artifact_ui_20261117/",
                 "event/cxx115_import/",
                 "live/cxx115_import/",
@@ -357,6 +371,17 @@ internal static class FusionBuilder
                 copiedAssets++;
             }
             actions.Add(new { group = "cosmetics-assets", copiedFiles = copiedAssets });
+
+            // 龙袍 1~4 期原生完整特效构建（56套城镇骑乘 .mob + 56套伴随神兽 + 枪剑士 1~4 期技能动画与 1 期战斗套 + 448 件战斗套特效联动）
+            DragonRobePvfBuilder.Apply(p90, p95, equ90, equ95, addedAppendages, addedEquipments, pool, PutFile, GetPendingBytes, actions);
+
+            // 重新写出包含龙袍新增条目的 appendage.lst 与 equipment.lst
+            if (addedAppendages.Count > 0)
+                PutFile("appendage/appendage.lst",
+                    FusionAudit.BuildLstWithAppendedEntries(p95, "appendage/appendage.lst", addedAppendages, pool));
+            if (addedEquipments.Count > 0)
+                PutFile("equipment/equipment.lst",
+                    FusionAudit.BuildLstWithAppendedEntries(p95, "equipment/equipment.lst", addedEquipments, pool));
 
             // 注册 2 个 passiveobject/cxxweapon115/ 对象到 passiveobject/passiveobject.lst
             var po90 = FusionAudit.ParseLst(p90, "passiveobject/passiveobject.lst");
@@ -457,6 +482,8 @@ internal static class FusionBuilder
 
     private static List<(byte Type, int Value)> ReadTokenList(PvfArchive arc, string path)
         => arc.ReadTokens(path).Select(t => (t.Type, t.Value)).ToList();
+
+    internal static byte[] SerializeTokensPublic(List<(byte Type, int Value)> tokens) => SerializeTokens(tokens);
 
     private static byte[] SerializeTokens(List<(byte Type, int Value)> tokens)
     {

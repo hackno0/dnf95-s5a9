@@ -135,6 +135,7 @@ async function renderSingleSettingsPanel(pane, sub, gm) {
       ${toggleHtml('swAutoPickup', '允许助手自动拾取', '默认允许；玩家仍需在 95 内置助手自行开启并选择拾取品质。', hs.autoPickup)}
       ${toggleHtml('swAvatarSell', '允许售卖时装', '默认开启；装扮栏内每件售价 1 金币，锁定、过期及已穿戴时装不可出售（服务端真实生效）。', ss.npcAvatarSell)}
       ${toggleHtml('swPetSell', '允许售卖宠物', '默认开启；宠物栏内每件售价 1 金币，锁定、过期及出战宠物不可出售（服务端真实生效）。', ss.npcPetSell)}
+      ${toggleHtml('swDragonRobe', '启用神器龙袍 1~4 期完整特效', '开启后支持全职业 56 套龙袍：城镇神兽骑乘/变形（Alt+2 或 /骑乘，全屏可见）、城镇/副本战斗形态（Alt+1 / Alt+3 / /变身）、城镇神兽伴随与副本 61+ 技能变身动画。', ss.dragonRobeEffectsEnabled !== false)}
       <div style="margin-top:14px;display:flex;justify-content:flex-end;">
         <button class="btn btn-primary" id="btnSaveHelperSell">保存设置</button>
       </div>
@@ -148,6 +149,7 @@ async function renderSingleSettingsPanel(pane, sub, gm) {
       };
       cfg.serverSettings.npcAvatarSell = document.getElementById('swAvatarSell').checked;
       cfg.serverSettings.npcPetSell = document.getElementById('swPetSell').checked;
+      cfg.serverSettings.dragonRobeEffectsEnabled = document.getElementById('swDragonRobe').checked;
       await saveOpsRules(gm, cfg);
     };
     return;

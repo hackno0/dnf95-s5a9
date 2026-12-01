@@ -76,7 +76,7 @@ internal sealed partial class DungeonHandler
             // 0267C569读取角色ID，0267C581按ID查找已安装Actor；完整属性包同样适用于当前副本队员。
             await context.Notify(NotiPacketType.USERINFO,
                 TownPackets.Player(identity.Character, (partyStats ?? throw new InvalidOperationException("组队副本缺少属性目录")).Compute(identity.Character),
-                    identity.AdventureLevel, identity.Channel), "party_dungeon_player", guard);
+                    identity.AdventureLevel, identity.Channel, sceneState: ActorSceneState.Dungeon), "party_dungeon_player", guard);
         }
         if (context.Session.IsPreySoloRaid && members.Length == 1) return;
         var endpoints = PartyPackets.Endpoints(members.Where(m => m.Actor.Session.PartyEndpoint is not null)

@@ -408,8 +408,8 @@ internal sealed partial class CharacterRepository
         if (plan.RequiredEvent is { } requiredEvent &&
             !requiredEvent.Matches(ServerEventRepository.Read(db, transaction, requiredEvent.Schedule.EventId)))
             throw new InventoryEventRejectedException();
-        // 礼堂及变身属于本次选角的临时状态，重读资产须保留原身份和期限；不写入角色存档。
-        current = current with { WeddingHall = expected.WeddingHall, Disguise = expected.Disguise };
+        // 礼堂、变身与龙袍形态属于本次选角的临时状态，重读资产须保留原身份和期限；不写入角色存档。
+        current = current with { WeddingHall = expected.WeddingHall, Disguise = expected.Disguise, DragonRobe = expected.DragonRobe };
         if (plan.CharacterPrecondition?.IsExpired() == true)
             throw new InventoryQualificationExpiredException();
         if (!plan.Changed)
@@ -553,13 +553,13 @@ internal sealed partial class CharacterRepository
         ApplyBattlePassColorlessSkill(db, transaction, owner.Account, plan, inventory);
         ApplyBattlePassCeraConsumption(db, transaction, owner.Account, current.Id, plan, inventory);
         ApplyBattlePassUndefeatedSongBooster(db, transaction, owner.Account, current.Id, current.Revision, plan);
-        // 未参与本次库存操作的任务等进度取事务内实读值，不能用旧expected覆盖在线快照。
-        return current with { Revision = current.Revision + 1, Inventory = inventory, ActiveMainQuests = active, Learning = learning,
+        // 未参与本次库存操作的任务等进度取事务内实读值，不能用旧expected覆盖在线快照；若卸下龙袍则自动解除骑乘/城镇战斗形态。
+        return DragonRobeCatalog.ReconcileState(current with { Revision = current.Revision + 1, Inventory = inventory, ActiveMainQuests = active, Learning = learning,
             EquipmentSlotFlags = plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags,
             CloneTitleItemId = plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId,
             SkillSwitchInventory = skillSwitch,
             ExpBonusUntil = plan.ExpBonus?.Until ?? current.ExpBonusUntil,
-            ExpBonusPermille = plan.ExpBonus?.Permille ?? current.ExpBonusPermille };
+            ExpBonusPermille = plan.ExpBonus?.Permille ?? current.ExpBonusPermille });
     }
 
     static bool CanWriteMoveRevisionOnly(InventoryPlan plan)

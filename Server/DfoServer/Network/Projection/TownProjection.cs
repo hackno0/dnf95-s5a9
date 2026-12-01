@@ -769,6 +769,21 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             context.Session.MatchesSelection(receipt.SelectionEpoch, receipt.Character.Id);
         if (CanSend()) GuildDungeonPartyBuffProjection.Post(context, clear: true);
         await context.Notify(NotiPacketType.USER_STATE, TownPackets.ActorState(receipt.Character.Id), "formal_return_town_state", CanSend);
+        // 龙袍玩家返城自动切回城镇常规形态（或已开启的城镇战斗形态），恢复城镇伴随神兽与骑乘状态。
+        if (DragonRobeCatalog.EffectsActive && DragonRobeCatalog.Detect(receipt.Character) is not null)
+        {
+            var townChar = context.Session.ReadSkillCharacter(receipt.Character);
+            await context.Notify(NotiPacketType.USERINFO,
+                TownPackets.Actor(townChar, context.Session.ReadPvpGrade(townChar), context.Channel,
+                    adventureName: context.Session.ReadAdventureName(), sceneState: ActorSceneState.Town,
+                    premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType,
+                    marriage: context.MarriageAppearance),
+                "dragon_robe_return_town_actor", CanSend);
+            await context.Notify(NotiPacketType.USERINFO,
+                TownPackets.Player(townChar, stats.Compute(townChar), context.Session.ReadAdventureLevel(),
+                    context.Channel, sceneState: ActorSceneState.Town),
+                "dragon_robe_return_town_player", CanSend);
+        }
         // 返城重建Actor后补发网吧特权buff；副本内的buff栏不会保留系统buff。
         await PcRoomBuffProjection.PostAsync(context, CanSend);
         await GuildTrainingProjection.PostAsync(context, clear: true);

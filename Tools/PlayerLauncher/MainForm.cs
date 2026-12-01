@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Net.Http.Json;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Forms;
 
@@ -7,14 +9,30 @@ namespace PlayerLauncher;
 
 public sealed class MainForm : Form
 {
+    private const int WM_HOTKEY = 0x0312;
+    private const uint MOD_ALT = 0x0001;
+    private const uint MOD_NOREPEAT = 0x4000;
+    private const int HK_DRAGON_BATTLE = 9501; // Alt+1
+    private const int HK_DRAGON_RIDE = 9502;   // Alt+2
+    private const int HK_DRAGON_DUNGEON = 9503;// Alt+3
+
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
     private readonly LauncherConfig cfg;
     private readonly ClientSyncService sync = new();
     private CancellationTokenSource? updateCts;
 
     private string? loggedAccount;
     private string? loggedCredential;
+    private string? loggedPlayerToken;
     private string currentGameIp = "114.66.24.121";
     private int currentChannelPort = 23100;
+    private readonly System.Windows.Forms.Timer hotkeyFocusTimer = new() { Interval = 250 };
+    private bool hotkeysRegistered;
+    private long lastHotkeyTick;
 
     // UI Controls
     private readonly Label lblServerTitle = new();
@@ -62,6 +80,9 @@ public sealed class MainForm : Form
 
         BuildUi();
         LoadConfigToUi();
+        hotkeyFocusTimer.Tick += (_, _) => SyncDragonHotkeysWithGameFocus();
+        hotkeyFocusTimer.Start();
+        FormClosing += (_, _) => { hotkeyFocusTimer.Stop(); SetDragonHotkeys(false); };
         Shown += async (_, _) => await RefreshServerInfoAsync();
     }
 
@@ -150,10 +171,10 @@ public sealed class MainForm : Form
         btnDoReg.Click += async (_, _) => await PerformRegisterAsync(tabs);
         tabReg.Controls.Add(btnDoReg);
 
-        // Clean In-Game Command Tip Card (all rules/welfare configured strictly in GM Backend)
+        // Clean In-Game Command & Dragon Robe Hotkey Tip Card (all rules/welfare configured strictly in GM Backend)
         var grpTips = new GroupBox
         {
-            Text = "游戏内常用指令（在普通聊天框输入）",
+            Text = "龙袍热键（保持登录器开启）与游戏内指令",
             Location = new Point(10, 246),
             Size = new Size(355, 162),
             ForeColor = Color.FromArgb(147, 197, 253)
@@ -162,17 +183,17 @@ public sealed class MainForm : Form
 
         var lblTips = new Label
         {
-            Location = new Point(12, 26),
-            Size = new Size(330, 126),
+            Location = new Point(12, 24),
+            Size = new Size(332, 130),
             ForeColor = Color.FromArgb(203, 213, 225),
-            Font = new Font("Microsoft YaHei UI", 8.8f),
+            Font = new Font("Microsoft YaHei UI", 8.6f),
             Text =
-                "•  /cdk 兑换码   — 兑换 CDK / 全服口令码 / 特权卡\n" +
-                "•  /特权            — 领取每日特权金币、点券与道具\n" +
-                "•  /新手礼        — 领取新号注册点券新手礼\n" +
-                "•  /深渊榜        — 查看本周深渊史诗出货排行\n" +
-                "•  /战力榜        — 查看全服实时战力 Top10\n" +
-                "•  #战力           — 测算本人当前详细战斗力"
+                "•  Alt+2 或 /骑乘  — 龙袍 1~4 期城镇神兽骑乘/变形\n" +
+                "•  Alt+1 或 /变身  — 切换龙袍(战斗)全套外观形态\n" +
+                "•  Alt+3 或 /副本变身 — 进图自动战斗形态开关\n" +
+                "•  /龙袍            — 查看当前穿戴龙袍与特效状态\n" +
+                "•  /cdk 码 / /特权 / /新手礼 — 兑换礼包与每日福利\n" +
+                "•  /深渊榜 / /战力榜 / #战力 — 查看榜单与战力"
         };
         grpTips.Controls.Add(lblTips);
 
@@ -398,9 +419,10 @@ public sealed class MainForm : Form
             var root = doc!.RootElement;
             loggedAccount = root.GetProperty("account").GetString();
             loggedCredential = root.GetProperty("credential").GetString();
+            loggedPlayerToken = root.TryGetProperty("playerToken", out var pt) ? pt.GetString() : null;
             currentGameIp = root.GetProperty("gameIp").GetString() ?? currentGameIp;
             currentChannelPort = root.GetProperty("channelPort").GetInt32();
-            lblAuthHint.Text = $"已验证账号：{loggedAccount}，正在启动游戏客户端…";
+            lblAuthHint.Text = $"已验证账号：{loggedAccount}（龙袍热键 Alt+1/2/3 已就绪）";
             lblAuthHint.ForeColor = Color.FromArgb(74, 222, 128);
             return true;
         }
@@ -466,11 +488,101 @@ public sealed class MainForm : Form
         {
             string profileId = ClientSyncService.ApplyClientSettings(cfg, currentGameIp, currentChannelPort);
             ClientSyncService.LaunchArad(cfg, currentGameIp, currentChannelPort, loggedAccount!, loggedCredential!, profileId);
-            lblProgress.Text = $"已拉起 ARAD.exe（{currentGameIp}:{currentChannelPort}，账号 {loggedAccount}）！";
+            lblProgress.Text = $"已拉起 ARAD.exe（账号 {loggedAccount}；保持登录器在后台可使用 Alt+1/2/3 龙袍热键）";
         }
         catch (Exception ex)
         {
             MessageBox.Show("启动 ARAD.exe 失败: " + ex.Message, "启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private void SyncDragonHotkeysWithGameFocus()
+    {
+        if (string.IsNullOrEmpty(loggedAccount) || string.IsNullOrEmpty(loggedPlayerToken) || !IsHandleCreated)
+        {
+            SetDragonHotkeys(false);
+            return;
+        }
+        bool aradFocused = IsAradForeground();
+        SetDragonHotkeys(aradFocused);
+    }
+
+    private static bool IsAradForeground()
+    {
+        try
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return false;
+            _ = GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == 0) return false;
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName.Equals("ARAD", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void SetDragonHotkeys(bool enable)
+    {
+        if (enable == hotkeysRegistered || !IsHandleCreated) return;
+        if (enable)
+        {
+            bool r1 = RegisterHotKey(Handle, HK_DRAGON_BATTLE, MOD_ALT | MOD_NOREPEAT, (uint)Keys.D1);
+            bool r2 = RegisterHotKey(Handle, HK_DRAGON_RIDE, MOD_ALT | MOD_NOREPEAT, (uint)Keys.D2);
+            bool r3 = RegisterHotKey(Handle, HK_DRAGON_DUNGEON, MOD_ALT | MOD_NOREPEAT, (uint)Keys.D3);
+            hotkeysRegistered = r1 || r2 || r3;
+        }
+        else
+        {
+            UnregisterHotKey(Handle, HK_DRAGON_BATTLE);
+            UnregisterHotKey(Handle, HK_DRAGON_RIDE);
+            UnregisterHotKey(Handle, HK_DRAGON_DUNGEON);
+            hotkeysRegistered = false;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY)
+        {
+            int id = m.WParam.ToInt32();
+            string? action = id switch
+            {
+                HK_DRAGON_BATTLE => "town_battle",
+                HK_DRAGON_RIDE => "ride",
+                HK_DRAGON_DUNGEON => "dungeon_battle",
+                _ => null
+            };
+            if (action is not null)
+                _ = TriggerDragonRobeActionAsync(action);
+        }
+        base.WndProc(ref m);
+    }
+
+    private async Task TriggerDragonRobeActionAsync(string action)
+    {
+        long now = Environment.TickCount64;
+        if (now - lastHotkeyTick < 350) return;
+        lastHotkeyTick = now;
+        if (string.IsNullOrEmpty(loggedAccount) || string.IsNullOrEmpty(loggedPlayerToken)) return;
+        try
+        {
+            string url = cfg.ControlCenterUrl.TrimEnd('/') + "/api/public/dragon-action";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = JsonContent.Create(new { account = loggedAccount, action })
+            };
+            req.Headers.Add("X-Player-Token", loggedPlayerToken);
+            using var resp = await sync.Api.SendAsync(req);
+            string body = await resp.Content.ReadAsStringAsync();
+            if (JsonDocument.Parse(body).RootElement.TryGetProperty("message", out var msgEl) &&
+                msgEl.GetString() is { Length: > 0 } msg)
+            {
+                BeginInvoke(() => lblProgress.Text = "[龙袍热键] " + msg);
+            }
+        }
+        catch { }
     }
 }

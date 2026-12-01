@@ -217,6 +217,7 @@ internal static class ServerRuntime
         var opsRules = new OpsRulesConfiguration(options.DataDirectory);
         opsRules.Reload();
         repository.OpsRules = opsRules.Settings;
+        Game.Characters.DragonRobeCatalog.IsEnabled = () => opsRules.Settings.Current.ServerSettings.DragonRobeEffectsEnabled;
         var abyssEvents = new AbyssEventSink(options.DataDirectory);
         var raidPhase2BonusDelivered = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
         log.Write("ops_rules_config", new { opsRules.Settings.Current.ServerSettings.ServerName,
@@ -1498,7 +1499,7 @@ internal static class ServerRuntime
         return async (account, charName, text) =>
         {
             if (text.Equals("/帮助", StringComparison.Ordinal))
-                return "【轮回95游戏内福利指令】\n/cdk 兑换码 — 兑换 CDK 或全服口令码\n/特权 — 领取特权卡每日金币/点券/道具\n/新手礼 — 领取注册 1000 点券新手礼\n/深渊榜 — 查看本周深渊史诗排行榜\n/战力榜 — 查看全服战力排行榜\n#战力 — 查看本人详细战斗力";
+                return "【轮回95游戏内指令】\n/龙袍 — 查看神器龙袍状态与快捷键\n/骑乘 — 城镇神兽骑乘/变形切换（Alt+2）\n/变身 — 龙袍战斗形态切换（Alt+1）\n/副本变身 — 进图自动战斗形态开关（Alt+3）\n/cdk 兑换码 — 兑换 CDK 或全服口令码\n/特权 — 领取特权卡每日金币/点券/道具\n/新手礼 — 领取注册 1000 点券新手礼\n/深渊榜 / /战力榜 / #战力 — 查看榜单与战力";
             try
             {
                 string payload = System.Text.Json.JsonSerializer.Serialize(new { account, characterName = charName, command = text });

@@ -147,7 +147,7 @@ internal sealed partial class GameSession
         if (selected)
         {
             InvalidateImageCommunication();
-            Selected = after with { WeddingHall = current.WeddingHall, Disguise = current.Disguise };
+            Selected = after with { WeddingHall = current.WeddingHall, Disguise = current.Disguise, DragonRobe = current.DragonRobe };
         }
         return value;
     });
@@ -161,7 +161,7 @@ internal sealed partial class GameSession
             throw new InvalidOperationException("当前角色有待确认的业务结果，请先完成或重新选角");
         var setter = repository as IExpertJobSetter ?? throw new InvalidOperationException("当前存档不支持修改副职业");
         var after = setter.SetExpertJob(owner, current, type, experience, machine);
-        if (selected) Selected = after with { WeddingHall = current.WeddingHall, Disguise = current.Disguise };
+        if (selected) Selected = after with { WeddingHall = current.WeddingHall, Disguise = current.Disguise, DragonRobe = current.DragonRobe };
         return after;
     });
 

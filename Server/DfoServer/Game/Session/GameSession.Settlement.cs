@@ -699,7 +699,8 @@ internal sealed partial class GameSession
             Selected = repository.LoadCharacter(owner, selected.Slot) with
             {
                 WeddingHall = selected.WeddingHall,
-                Disguise = selected.Disguise
+                Disguise = selected.Disguise,
+                DragonRobe = selected.DragonRobe
             };
         cardMembershipPublication++;
         return result;

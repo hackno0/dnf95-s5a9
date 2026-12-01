@@ -137,7 +137,7 @@ internal static partial class TownPackets
             writer.Write(pvpGrade.PowerTitle); // 02677110写Data+314；02D83E60非零时映射到21至29档称谓。
             // 0267DF0B读入成员DTO+1C；原生45发送门禁要求副本成员状态非零。
             writer.Write((byte)sceneState);
-            EquipmentProtocolWriter.Appearance(writer, character.Inventory);
+            EquipmentProtocolWriter.Appearance(writer, character.Inventory, visualOwner: character, inDungeon: sceneState == ActorSceneState.Dungeon);
             // 0267DF38读取外观表后的u32并存入角色DTO+260h，独立于真实称号13槽。
             writer.Write(character.CloneTitleItemId);
             writer.Write(new byte[4]);
@@ -257,8 +257,8 @@ internal static partial class TownPackets
     }
 
     public static byte[] Player(Character character, CharacterStats attributes, int adventureLevel,
-        ChannelIdentity channel = default, DateTimeOffset? utcNow = null) =>
-        PlayerBody(character, attributes, adventureLevel, channel, utcNow, character.DungeonState?.PracticeUsed ?? 0);
+        ChannelIdentity channel = default, DateTimeOffset? utcNow = null, ActorSceneState sceneState = ActorSceneState.Town) =>
+        PlayerBody(character, attributes, adventureLevel, channel, utcNow, character.DungeonState?.PracticeUsed ?? 0, sceneState);
 
     // 只用于已提交练习入场的28前展示；角色快照和revision始终是最终提交结果。
     public static byte[] PlayerBeforePracticeEntry(Character character, CharacterStats attributes, int adventureLevel,
@@ -268,11 +268,11 @@ internal static partial class TownPackets
             state.PracticeUsed != transition.AfterUsed || transition.AfterUsed != transition.BeforeUsed + 1 ||
             transition.AfterUsed > DungeonPracticeAdmission.Maximum)
             throw new InvalidDataException("练习入场显示必须绑定本次实际提交结果");
-        return PlayerBody(character, attributes, adventureLevel, channel, utcNow, transition.BeforeUsed);
+        return PlayerBody(character, attributes, adventureLevel, channel, utcNow, transition.BeforeUsed, ActorSceneState.Dungeon);
     }
 
     static byte[] PlayerBody(Character character, CharacterStats attributes, int adventureLevel,
-        ChannelIdentity channel, DateTimeOffset? utcNow, byte practiceUsed)
+        ChannelIdentity channel, DateTimeOffset? utcNow, byte practiceUsed, ActorSceneState sceneState)
     {
         using (var stream = new MemoryStream())
         using (var writer = new BinaryWriter(stream))
@@ -298,7 +298,8 @@ internal static partial class TownPackets
             writer.Write(stats.Length);
             writer.Write(stats); // 03BE25C0: u32 length followed by raw bytes.
             writer.Write(character.EquipmentSlotFlags); // Full03 0267D0A9/0267D0CB：装备槽标志写本人容器+1AC。
-            EquipmentProtocolWriter.Player(writer, character.Inventory, (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds());
+            EquipmentProtocolWriter.Player(writer, character.Inventory, (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds(),
+                visualOwner: character, inDungeon: sceneState == ActorSceneState.Dungeon);
             writer.Write(character.CloneTitleItemId);
             EquipmentProtocolWriter.Runes(writer, character.Inventory); // 023C3A90：六个符文按槽210–215排列。
             // 0267BFA0：指定技能及登记项；每项的完整物品块由同一背包条目编码器生成。

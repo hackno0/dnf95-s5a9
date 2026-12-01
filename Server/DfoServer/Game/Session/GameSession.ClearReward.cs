@@ -25,7 +25,7 @@ internal sealed partial class GameSession
             throw new InvalidOperationException("通关奖励恢复的角色身份或版本已变化");
         var inventory = new InventoryPlan(selected.Inventory, current.Inventory, "clear_reward");
         if (!inventory.Changed && current.Revision == selected.Revision && mails.Count == 0) return null;
-        Selected = current with { WeddingHall = selected.WeddingHall, Disguise = selected.Disguise };
+        Selected = current with { WeddingHall = selected.WeddingHall, Disguise = selected.Disguise, DragonRobe = selected.DragonRobe };
         return new(Selected, inventory, mails.ToImmutable());
     }
 
