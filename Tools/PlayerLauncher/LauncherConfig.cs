@@ -50,8 +50,12 @@ public sealed class LauncherConfig
         {
             cfg = new();
         }
-        if (string.IsNullOrWhiteSpace(cfg.ControlCenterUrl))
+        if (string.IsNullOrWhiteSpace(cfg.ControlCenterUrl) ||
+            (cfg.ControlCenterUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
+             !BuiltInControlCenterUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase)))
+        {
             cfg.ControlCenterUrl = BuiltInControlCenterUrl;
+        }
         if (string.IsNullOrWhiteSpace(cfg.ClientDirectory) && File.Exists(Path.Combine(ExeDirectory, "ARAD.exe")))
             cfg.ClientDirectory = ExeDirectory;
         return cfg;

@@ -283,8 +283,8 @@ public sealed class MainForm : Form
         if (cfg.RememberAccount) txtAccount.Text = cfg.LastAccount;
         rbWide.Checked = cfg.TrueWidescreen;
         rbNative.Checked = !cfg.TrueWidescreen;
-        cboSwordman.SelectedIndex = cfg.SwordmanModel == "new" ? 1 : 0;
-        cboFighter.SelectedIndex = cfg.FighterModel == "new" ? 1 : 0;
+        cboSwordman.SelectedIndex = cfg.SwordmanModel is "modern" or "new" ? 1 : 0;
+        cboFighter.SelectedIndex = cfg.FighterModel is "modern" or "new" ? 1 : 0;
         chkDisplayCompat.Checked = cfg.EnableDisplayCompat;
         chkMulti.Checked = cfg.EnableMultiInstance;
         chkGameNative.Checked = cfg.EnableGameNative;
@@ -298,8 +298,8 @@ public sealed class MainForm : Form
         cfg.RememberAccount = chkRemember.Checked;
         cfg.LastAccount = cfg.RememberAccount ? txtAccount.Text.Trim() : "";
         cfg.TrueWidescreen = rbWide.Checked;
-        cfg.SwordmanModel = cboSwordman.SelectedIndex == 1 ? "new" : "original";
-        cfg.FighterModel = cboFighter.SelectedIndex == 1 ? "new" : "original";
+        cfg.SwordmanModel = cboSwordman.SelectedIndex == 1 ? "modern" : "original";
+        cfg.FighterModel = cboFighter.SelectedIndex == 1 ? "modern" : "original";
         cfg.EnableDisplayCompat = chkDisplayCompat.Checked;
         cfg.EnableMultiInstance = chkMulti.Checked;
         cfg.EnableGameNative = chkGameNative.Checked;
@@ -557,9 +557,9 @@ public sealed class MainForm : Form
         if (!await RunPatchUpdateAsync()) return;
         try
         {
-            ClientSyncService.ApplyClientSettings(cfg, currentGameIp, currentChannelPort);
-            var proc = ClientSyncService.LaunchArad(cfg, loggedAccount, loggedCredential);
-            lblProgress.Text = $"已启动 ARAD.exe（PID={proc.Id}），祝您游戏愉快！";
+            string profileId = ClientSyncService.ApplyClientSettings(cfg, currentGameIp, currentChannelPort);
+            var proc = ClientSyncService.LaunchArad(cfg, currentGameIp, currentChannelPort, loggedAccount, loggedCredential, profileId);
+            lblProgress.Text = $"已启动 ARAD.exe（PID={proc.Id}），正在加载游戏客户端…";
         }
         catch (Exception ex)
         {

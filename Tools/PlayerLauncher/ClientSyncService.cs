@@ -25,30 +25,30 @@ public sealed class ClientSyncService
 
     public HttpClient Api => apiClient;
 
-    // 同步写入 client.ini 与 DisplayCompat.ini（并在 DisplayProfiles 存在时自动切换 native / wide 视觉档案）
-    public static void ApplyClientSettings(LauncherConfig cfg, string gameIp, int channelPort)
+    // 同步写入 client.ini 与 DisplayCompat.ini（并自动切换 native / wide 视觉档案与实时计算 ProfileIdentity SHA256）
+    public static string ApplyClientSettings(LauncherConfig cfg, string gameIp, int channelPort)
     {
         string dir = cfg.ClientDirectory;
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             throw new DirectoryNotFoundException("请先选择有效的 95JP 客户端目录（包含 ARAD.exe）");
 
-        // 1. 写入 client.ini
+        // 1. 写入 95JP 2.2.7 原生格式 client.ini（含 [server].web_port 与 [ClientModules]）
         var sb = new StringBuilder();
         sb.AppendLine("[server]");
         sb.AppendLine($"address={gameIp}");
         sb.AppendLine($"port={channelPort}");
+        sb.AppendLine($"web_port={cfg.DisplayCompatPort}");
         sb.AppendLine("[Debug]");
         sb.AppendLine("PacketLog=0");
         sb.AppendLine("PacketLogUnknown=0");
         sb.AppendLine("StartupLog=0");
-        sb.AppendLine("[StartupPlugins]");
-        int spIdx = 0;
-        if (cfg.EnableMultiInstance) sb.AppendLine($"Plugin{spIdx++}=MultiInstance.dll");
-        if (cfg.EnableDisplayCompat) sb.AppendLine($"Plugin{spIdx++}=DisplayCompat.dll");
-        sb.AppendLine("[Plugins]");
-        int pIdx = 0;
-        if (cfg.EnableGameNative) sb.AppendLine($"Plugin{pIdx++}=GameNative.dll");
-        if (cfg.EnableAutoFire) sb.AppendLine($"Plugin{pIdx++}=AutoFire.dll");
+        sb.AppendLine("[ClientModules]");
+        sb.AppendLine("Version=1");
+        sb.AppendLine($"MultiInstance={(cfg.EnableMultiInstance ? 1 : 0)}");
+        sb.AppendLine($"DisplayCompat={(cfg.EnableDisplayCompat ? 1 : 0)}");
+        sb.AppendLine($"GameNative={(cfg.EnableGameNative ? 1 : 0)}");
+        sb.AppendLine($"AutoFire={(cfg.EnableAutoFire ? 1 : 0)}");
+        sb.AppendLine("SupportCompanion=1");
         sb.AppendLine("[Game]");
         sb.AppendLine("EpicRoadResources=1");
         sb.AppendLine("[Logs]");
@@ -56,18 +56,19 @@ public sealed class ClientSyncService
         sb.AppendLine("File=0");
         File.WriteAllText(Path.Combine(dir, "client.ini"), sb.ToString(), new UTF8Encoding(false));
 
-        // 2. 如需切换原生 / 真宽屏档案，同步 DisplayProfiles/{native|wide}/*
+        // 2. 同步 DisplayProfiles/{native|wide}/* 并计算精确的 ProfileIdentity = SHA256(profile.json)
         string modeName = cfg.TrueWidescreen ? "wide" : "native";
         string profileDir = Path.Combine(dir, "DisplayProfiles", modeName);
         string activeProfileFile = Path.Combine(dir, "DisplayCompat.active-profile.json");
+        string profJson = Path.Combine(profileDir, "profile.json");
         bool needsProfileCopy = Directory.Exists(profileDir);
-        if (needsProfileCopy && File.Exists(activeProfileFile))
+        if (needsProfileCopy && File.Exists(activeProfileFile) && File.Exists(profJson))
         {
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(activeProfileFile));
-                if (doc.RootElement.TryGetProperty("mode", out var m) &&
-                    string.Equals(m.GetString(), modeName, StringComparison.OrdinalIgnoreCase))
+                byte[] activeBytes = File.ReadAllBytes(activeProfileFile);
+                byte[] targetBytes = File.ReadAllBytes(profJson);
+                if (activeBytes.AsSpan().SequenceEqual(targetBytes))
                     needsProfileCopy = false;
             }
             catch { }
@@ -80,38 +81,36 @@ public sealed class ClientSyncService
                 string src = Path.Combine(profileDir, name);
                 if (File.Exists(src)) File.Copy(src, Path.Combine(dir, name), overwrite: true);
             }
-            string profJson = Path.Combine(profileDir, "profile.json");
             if (File.Exists(profJson)) File.Copy(profJson, activeProfileFile, overwrite: true);
         }
 
-        // 3. 写入 DisplayCompat.ini（保留原有 ProfileIdentity）
-        string profileId = "1051C3C73083F968D719ABA1D90E99DEEC2706AD0EF9224A69BE3557384B1B7A";
-        string dcIniPath = Path.Combine(dir, "DisplayCompat.ini");
-        if (File.Exists(dcIniPath))
+        // 3. 实时计算 ProfileIdentity = SHA256(DisplayCompat.active-profile.json) 大写十六进制，确保与 95JP.dll 完全一致
+        string profileId = "";
+        string idSource = File.Exists(activeProfileFile) ? activeProfileFile : profJson;
+        if (File.Exists(idSource))
         {
-            foreach (string line in File.ReadAllLines(dcIniPath))
-            {
-                if (line.StartsWith("ProfileIdentity=", StringComparison.OrdinalIgnoreCase))
-                {
-                    profileId = line["ProfileIdentity=".Length..].Trim();
-                    break;
-                }
-            }
+            profileId = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(idSource)));
         }
+
+        string dcIniPath = Path.Combine(dir, "DisplayCompat.ini");
         string worldUrl = $"http://{gameIp}:{cfg.DisplayCompatPort}/client/displaycompat-world";
+        string swordModel = cfg.SwordmanModel is "modern" or "new" ? "modern" : "original";
+        string fighterModel = cfg.FighterModel is "modern" or "new" ? "modern" : "original";
         var dc = new StringBuilder();
         dc.AppendLine("[DisplayCompat]");
         dc.AppendLine($"Enabled={(cfg.EnableDisplayCompat ? 1 : 0)}");
         dc.AppendLine($"TrueWidescreen={(cfg.TrueWidescreen ? 1 : 0)}");
-        dc.AppendLine($"SwordmanModel={(cfg.SwordmanModel == "new" ? "new" : "original")}");
-        dc.AppendLine($"FighterModel={(cfg.FighterModel == "new" ? "new" : "original")}");
+        dc.AppendLine($"SwordmanModel={swordModel}");
+        dc.AppendLine($"FighterModel={fighterModel}");
         dc.AppendLine($"WorldEndpoint={worldUrl}");
-        dc.AppendLine($"ProfileIdentity={profileId}");
+        if (!string.IsNullOrEmpty(profileId))
+            dc.AppendLine($"ProfileIdentity={profileId}");
         dc.AppendLine();
         dc.AppendLine("[Logs]");
         dc.AppendLine("File=0");
         dc.AppendLine("Console=0");
         File.WriteAllText(dcIniPath, dc.ToString(), new UTF8Encoding(false));
+        return profileId;
     }
 
     // 6 路并发增量更新客户端补丁（自动比对 SHA256，仅下载缺失或变更的文件）
@@ -186,8 +185,8 @@ public sealed class ClientSyncService
         return (updated, skipped);
     }
 
-    // 直接启动 ARAD.exe（原生 PE 导入 95JP.dll，按已反汇编证实的 16 段 '?' 命令行格式传递账号与 MD5 凭据）
-    public static Process LaunchArad(LauncherConfig cfg, string account, string md5Credential)
+    // 直接启动 ARAD.exe（严格遵循 95JP 2.2.7 16 段 '?' CLI 格式与 95JP.dll 会话环境变量合同）
+    public static Process LaunchArad(LauncherConfig cfg, string gameIp, int channelPort, string account, string md5Credential, string profileIdentity)
     {
         string aradPath = Path.Combine(cfg.ClientDirectory, "ARAD.exe");
         if (!File.Exists(aradPath))
@@ -195,15 +194,22 @@ public sealed class ClientSyncService
         if (string.IsNullOrWhiteSpace(account) || md5Credential.Length != 32)
             throw new ArgumentException("账号或 32 位 MD5 凭据无效");
 
-        // 严格对齐 ARAD.exe 0x01FC3AE0 / 0x01FC3480 实证偏移：
-        // 0-based [3]=account(+28h), [4]=md5(+48h), [5]=serverIndex=1(+88h), [7]=siteType=0(+8Ch)
-        string nativeArg = $"0?0?0?{account}?{md5Credential}?1?0?0?0?0?0?0?0?0?0?0";
+        // 严格对齐 95JP.dll + ARAD.exe 实证格式：
+        // 0-based [1]=serverIp, [2]=channelPort, [3]=account, [4]=32位小写MD5, [5]=serverIndex=1, [7]=siteType=0
+        string nativeArg = $"0?{gameIp}?{channelPort}?{account}?{md5Credential}?1?0?0?0?0?0?0?0?0?0?0";
         var psi = new ProcessStartInfo(aradPath)
         {
             WorkingDirectory = cfg.ClientDirectory,
             Arguments = nativeArg,
             UseShellExecute = false
         };
+        psi.Environment["S5A9_LAUNCHER_SESSION"] = Guid.NewGuid().ToString("N");
+        psi.Environment["S5A9_CLIENT_WEB_PORT"] = cfg.DisplayCompatPort.ToString();
+        psi.Environment["S5A9_DISPLAY_MODE"] = cfg.TrueWidescreen ? "wide" : "native";
+        if (!string.IsNullOrEmpty(profileIdentity))
+            psi.Environment["S5A9_DISPLAY_PROFILE_IDENTITY"] = profileIdentity;
+        psi.Environment["S5A9_DISPLAY_WORLD_ENDPOINT"] = $"http://{gameIp}:{cfg.DisplayCompatPort}/client/displaycompat-world";
+        psi.Environment["S5A9_DXVK_ENABLED"] = "0";
         return Process.Start(psi) ?? throw new IOException("启动 ARAD.exe 失败");
     }
 
