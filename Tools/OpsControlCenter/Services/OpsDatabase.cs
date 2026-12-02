@@ -56,6 +56,21 @@ public sealed record BackupPolicyVersionRow(int Version, bool Enabled, int Inter
 
 public sealed record DungeonRunReviewRow(string RunKey, string Status, string Note, string Reviewer, int Revision, long UpdatedAt);
 
+public sealed record FruitSpinRow(
+    long Id, long Utc, string DayKey, string WeekKey, string Account, string CharacterName,
+    string BetsJson, int TotalBet, int TotalWin, int NetWin, int CeraPerPoint,
+    int LandingIndex, string BonusType, string BonusLabel, string HitsJson, int MaxMult, bool IsJackpot, string JackpotText);
+
+public sealed record FruitLeaderRow(
+    int Rank, string CharacterName, string Account, long TotalBet, long TotalWin, long NetWin, int Spins);
+
+public sealed record FruitJackpotRow(
+    long Id, long Utc, string CharacterName, string Account, int TotalWin, int NetWin, int MaxMult, string BonusLabel, string Text);
+
+public sealed record FruitStatsSummary(
+    int TodaySpins, long TodayBetPoints, long TodayWinPoints, long TodayCeraNet,
+    int TotalSpins, long TotalBetPoints, long TotalWinPoints, long TotalCeraNet);
+
 public sealed class OpsDatabase
 {
     private readonly string connectionString;
@@ -318,6 +333,30 @@ public sealed class OpsDatabase
                     revision INTEGER NOT NULL DEFAULT 1,
                     updated_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS fruit_machine_spins(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    utc INTEGER NOT NULL,
+                    day_key TEXT NOT NULL,
+                    week_key TEXT NOT NULL,
+                    account TEXT NOT NULL,
+                    character_name TEXT NOT NULL,
+                    bets_json TEXT NOT NULL,
+                    total_bet INTEGER NOT NULL,
+                    total_win INTEGER NOT NULL,
+                    net_win INTEGER NOT NULL,
+                    cera_per_point INTEGER NOT NULL,
+                    landing_index INTEGER NOT NULL,
+                    bonus_type TEXT NOT NULL DEFAULT '',
+                    bonus_label TEXT NOT NULL DEFAULT '',
+                    hits_json TEXT NOT NULL DEFAULT '[]',
+                    max_mult INTEGER NOT NULL DEFAULT 0,
+                    is_jackpot INTEGER NOT NULL DEFAULT 0,
+                    jackpot_text TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_fruit_day ON fruit_machine_spins(day_key);
+                CREATE INDEX IF NOT EXISTS idx_fruit_week ON fruit_machine_spins(week_key);
+                CREATE INDEX IF NOT EXISTS idx_fruit_acct_day ON fruit_machine_spins(account, day_key);
+                CREATE INDEX IF NOT EXISTS idx_fruit_jackpot ON fruit_machine_spins(is_jackpot, id DESC);
                 """;
             cmd.ExecuteNonQuery();
 
@@ -363,6 +402,7 @@ public sealed class OpsDatabase
             if ((long)cmd.ExecuteScalar()! == 0)
             {
                 cmd.CommandText = "INSERT INTO launcher_notices(title,content,category,pinned,created_at) VALUES($t,$c,'notice',1,$now)";
+                cmd.Parameters.Clear();
                 cmd.Parameters.AddWithValue("$t", "欢迎来到 轮回 95 融合服");
                 cmd.Parameters.AddWithValue("$c", "已完整融合 90 端核心玩法（在线满勤奖励、305 异界徽章、6 档代币券、赛丽亚副职包、188/328 疲劳与深渊福利）与 95JP 2.2.7 全部 95 级内容！");
                 cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -2011,5 +2051,219 @@ public sealed class OpsDatabase
         while (r.Read())
             list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt32(6) != 0));
         return (list, total);
+    }
+
+    // =========================================================================
+    // Lucky Fruit Machine (幸运水果机流水与排行榜)
+    // =========================================================================
+    public static string CurrentDayKeyUtc8() =>
+        DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd");
+
+    public long RecordFruitSpin(
+        string account, string characterName, string betsJson, int totalBet, int totalWin, int ceraPerPoint,
+        int landingIndex, string bonusType, string bonusLabel, string hitsJson, int maxMult, bool isJackpot, string jackpotText)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            cmd.CommandText = """
+                INSERT INTO fruit_machine_spins(
+                    utc,day_key,week_key,account,character_name,bets_json,total_bet,total_win,net_win,
+                    cera_per_point,landing_index,bonus_type,bonus_label,hits_json,max_mult,is_jackpot,jackpot_text)
+                VALUES($u,$dk,$wk,$a,$ch,$bj,$tb,$tw,$nw,$cpp,$li,$bt,$bl,$hj,$mm,$jp,$jt);
+                SELECT last_insert_rowid();
+                """;
+            cmd.Parameters.AddWithValue("$u", now);
+            cmd.Parameters.AddWithValue("$dk", CurrentDayKeyUtc8());
+            cmd.Parameters.AddWithValue("$wk", CurrentIsoWeekUtc8());
+            cmd.Parameters.AddWithValue("$a", account);
+            cmd.Parameters.AddWithValue("$ch", characterName);
+            cmd.Parameters.AddWithValue("$bj", betsJson);
+            cmd.Parameters.AddWithValue("$tb", totalBet);
+            cmd.Parameters.AddWithValue("$tw", totalWin);
+            cmd.Parameters.AddWithValue("$nw", totalWin - totalBet);
+            cmd.Parameters.AddWithValue("$cpp", ceraPerPoint);
+            cmd.Parameters.AddWithValue("$li", landingIndex);
+            cmd.Parameters.AddWithValue("$bt", bonusType ?? "");
+            cmd.Parameters.AddWithValue("$bl", bonusLabel ?? "");
+            cmd.Parameters.AddWithValue("$hj", hitsJson ?? "[]");
+            cmd.Parameters.AddWithValue("$mm", maxMult);
+            cmd.Parameters.AddWithValue("$jp", isJackpot ? 1 : 0);
+            cmd.Parameters.AddWithValue("$jt", jackpotText ?? "");
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public int CountFruitSpinsToday(string account)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM fruit_machine_spins WHERE account=$a AND day_key=$dk";
+        cmd.Parameters.AddWithValue("$a", account);
+        cmd.Parameters.AddWithValue("$dk", CurrentDayKeyUtc8());
+        return Convert.ToInt32((long)cmd.ExecuteScalar()!);
+    }
+
+    public string? GetLastFruitBetsJson(string account)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT bets_json FROM fruit_machine_spins WHERE account=$a ORDER BY id DESC LIMIT 1";
+        cmd.Parameters.AddWithValue("$a", account);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    public List<FruitLeaderRow> QueryFruitLeaderboard(string period, string mode, int limit = 20)
+    {
+        limit = Math.Clamp(limit, 5, 100);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        string where = period switch
+        {
+            "today" => "WHERE day_key = $p",
+            "week" => "WHERE week_key = $p",
+            _ => ""
+        };
+        if (period == "today") cmd.Parameters.AddWithValue("$p", CurrentDayKeyUtc8());
+        else if (period == "week") cmd.Parameters.AddWithValue("$p", CurrentIsoWeekUtc8());
+
+        // 获分榜：按总返分/净赢降序；输分榜：按净输赢升序（输得最多排前面）
+        string orderBy = mode == "loss"
+            ? "ORDER BY net_win ASC, total_bet DESC"
+            : "ORDER BY total_win DESC, net_win DESC";
+
+        cmd.CommandText = $"""
+            SELECT character_name, account,
+                   SUM(total_bet) AS total_bet,
+                   SUM(total_win) AS total_win,
+                   SUM(net_win) AS net_win,
+                   COUNT(*) AS spins
+            FROM fruit_machine_spins
+            {where}
+            GROUP BY account, character_name
+            {orderBy}
+            LIMIT $lim
+            """;
+        cmd.Parameters.AddWithValue("$lim", limit);
+
+        using var r = cmd.ExecuteReader();
+        var list = new List<FruitLeaderRow>();
+        int rank = 1;
+        while (r.Read())
+        {
+            list.Add(new(rank++, r.GetString(0), r.GetString(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), r.GetInt32(5)));
+        }
+        return list;
+    }
+
+    public List<FruitJackpotRow> QueryFruitJackpots(int limit = 15)
+    {
+        limit = Math.Clamp(limit, 1, 50);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT id,utc,character_name,account,total_win,net_win,max_mult,bonus_label,jackpot_text
+            FROM fruit_machine_spins
+            WHERE is_jackpot = 1
+            ORDER BY id DESC LIMIT $lim
+            """;
+        cmd.Parameters.AddWithValue("$lim", limit);
+        using var r = cmd.ExecuteReader();
+        var list = new List<FruitJackpotRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetInt32(5), r.GetInt32(6), r.GetString(7), r.GetString(8)));
+        return list;
+    }
+
+    public List<FruitSpinRow> QueryFruitHistory(string? account = null, int limit = 50)
+    {
+        limit = Math.Clamp(limit, 1, 200);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        if (!string.IsNullOrWhiteSpace(account))
+        {
+            cmd.CommandText = """
+                SELECT id,utc,day_key,week_key,account,character_name,bets_json,total_bet,total_win,net_win,
+                       cera_per_point,landing_index,bonus_type,bonus_label,hits_json,max_mult,is_jackpot,jackpot_text
+                FROM fruit_machine_spins WHERE account=$a ORDER BY id DESC LIMIT $lim
+                """;
+            cmd.Parameters.AddWithValue("$a", account.Trim().ToLowerInvariant());
+        }
+        else
+        {
+            cmd.CommandText = """
+                SELECT id,utc,day_key,week_key,account,character_name,bets_json,total_bet,total_win,net_win,
+                       cera_per_point,landing_index,bonus_type,bonus_label,hits_json,max_mult,is_jackpot,jackpot_text
+                FROM fruit_machine_spins ORDER BY id DESC LIMIT $lim
+                """;
+        }
+        cmd.Parameters.AddWithValue("$lim", limit);
+        using var r = cmd.ExecuteReader();
+        var list = new List<FruitSpinRow>();
+        while (r.Read())
+        {
+            list.Add(new(
+                r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5),
+                r.GetString(6), r.GetInt32(7), r.GetInt32(8), r.GetInt32(9), r.GetInt32(10),
+                r.GetInt32(11), r.GetString(12), r.GetString(13), r.GetString(14), r.GetInt32(15),
+                r.GetInt32(16) != 0, r.GetString(17)));
+        }
+        return list;
+    }
+
+    public FruitStatsSummary GetFruitStatsSummary()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                SUM(CASE WHEN day_key=$dk THEN 1 ELSE 0 END),
+                COALESCE(SUM(CASE WHEN day_key=$dk THEN total_bet ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN day_key=$dk THEN total_win ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN day_key=$dk THEN (total_bet - total_win) * cera_per_point ELSE 0 END), 0),
+                COUNT(*),
+                COALESCE(SUM(total_bet), 0),
+                COALESCE(SUM(total_win), 0),
+                COALESCE(SUM((total_bet - total_win) * cera_per_point), 0)
+            FROM fruit_machine_spins
+            """;
+        cmd.Parameters.AddWithValue("$dk", CurrentDayKeyUtc8());
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return new(0, 0, 0, 0, 0, 0, 0, 0);
+        return new(
+            r.IsDBNull(0) ? 0 : r.GetInt32(0),
+            r.IsDBNull(1) ? 0 : r.GetInt64(1),
+            r.IsDBNull(2) ? 0 : r.GetInt64(2),
+            r.IsDBNull(3) ? 0 : r.GetInt64(3),
+            r.IsDBNull(4) ? 0 : r.GetInt32(4),
+            r.IsDBNull(5) ? 0 : r.GetInt64(5),
+            r.IsDBNull(6) ? 0 : r.GetInt64(6),
+            r.IsDBNull(7) ? 0 : r.GetInt64(7));
+    }
+
+    public int ResetFruitHistory(string scope)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            if (scope == "today")
+            {
+                cmd.CommandText = "DELETE FROM fruit_machine_spins WHERE day_key=$dk";
+                cmd.Parameters.AddWithValue("$dk", CurrentDayKeyUtc8());
+            }
+            else if (scope == "week")
+            {
+                cmd.CommandText = "DELETE FROM fruit_machine_spins WHERE week_key=$wk";
+                cmd.Parameters.AddWithValue("$wk", CurrentIsoWeekUtc8());
+            }
+            else
+            {
+                cmd.CommandText = "DELETE FROM fruit_machine_spins";
+            }
+            return cmd.ExecuteNonQuery();
+        }
     }
 }

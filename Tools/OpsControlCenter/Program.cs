@@ -31,6 +31,7 @@ builder.Services.AddSingleton<SqliteBackupService>();
 builder.Services.AddSingleton<SystemTelemetryService>();
 builder.Services.AddSingleton<ServerConsoleService>();
 builder.Services.AddSingleton<GmWorkbenchService>();
+builder.Services.AddSingleton<FruitMachineService>();
 builder.Services.AddSingleton<ActivitySchedulerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SqliteBackupService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SystemTelemetryService>());
@@ -1045,7 +1046,7 @@ app.MapGet("/api/admin/gm-operation-records", (string? category, string? account
 // =========================================================================
 // 5. Public Player & Windows Launcher Gateway (/api/public/*)
 // =========================================================================
-app.MapGet("/api/public/server-info", async (DfoGmProxy proxy, UpdateManifestService upd, GmWorkbenchService gmSvc, CancellationToken ct) =>
+app.MapGet("/api/public/server-info", async (DfoGmProxy proxy, UpdateManifestService upd, GmWorkbenchService gmSvc, FruitMachineService fruitSvc, CancellationToken ct) =>
 {
     using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
     probeCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
@@ -1082,6 +1083,7 @@ app.MapGet("/api/public/server-info", async (DfoGmProxy proxy, UpdateManifestSer
         gameIp = options.PublicGameIp,
         channelPort = options.ChannelPort,
         dragonRobeEffectsEnabled = dragonRobeEnabled,
+        fruitMachineEnabled = fruitSvc.IsEnabled(),
         serverTime = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm"),
         registrationMode = policy.Mode,
         registerBonus = new { enabled = policy.BonusEnabled, points = policy.BonusPoints, currency = policy.BonusCurrency },
@@ -1909,6 +1911,139 @@ app.MapMethods("/api/public/update/files/{*relPath}", ["GET", "HEAD"], (string r
         lastModified: info.LastWriteTimeUtc, entityTag: etag, enableRangeProcessing: true);
 });
 
+// =========================================================================
+// 7. Lucky Fruit Machine (游戏内幸运水果机：玩家接口 + GM 配置接口)
+// =========================================================================
+app.MapPost("/api/public/fruit/state", async (HttpContext ctx, PublicFruitStateReq req, FruitMachineService fruitSvc, CancellationToken ct) =>
+{
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    if (!accountRegex.IsMatch(acct))
+        return Results.Json(new { ok = false, error = "账号格式无效" }, statusCode: 400);
+    if (!ValidatePlayerToken(ctx, acct))
+        return Results.Json(new { ok = false, error = "登录态已过期，请先重新登录账号" }, statusCode: 401);
+
+    var env = fruitSvc.GetConfigEnvelope();
+    var cfg = env.Config;
+    var (walletOk, cera, activeChar, chars, walletErr) = await fruitSvc.QueryAccountCeraAsync(acct, req.CharacterName, ct);
+    int todayUsed = db.CountFruitSpinsToday(acct);
+    Dictionary<string, int>? lastBets = null;
+    string? lastJson = db.GetLastFruitBetsJson(acct);
+    if (!string.IsNullOrWhiteSpace(lastJson))
+    {
+        try { lastBets = JsonSerializer.Deserialize<Dictionary<string, int>>(lastJson, OpsControlOptions.Json); }
+        catch { }
+    }
+
+    return Results.Json(new
+    {
+        ok = true,
+        walletOk,
+        walletError = walletErr,
+        account = acct,
+        characterName = activeChar ?? "",
+        characters = chars,
+        ceraBalance = cera,
+        pointsBalance = cera / cfg.CeraPerPoint,
+        todayUsed,
+        dailyLimit = cfg.DailyLimit,
+        config = new
+        {
+            enabled = cfg.Enabled,
+            ceraPerPoint = cfg.CeraPerPoint,
+            dailyLimit = cfg.DailyLimit,
+            maxBetPerSymbol = cfg.MaxBetPerSymbol,
+            maxTotalBet = cfg.MaxTotalBet,
+            betSteps = cfg.BetSteps
+        },
+        board = FruitMachineService.Board,
+        symbols = FruitMachineService.Symbols,
+        lastBets = lastBets ?? new Dictionary<string, int>(),
+        jackpots = db.QueryFruitJackpots(15)
+    });
+});
+
+app.MapPost("/api/public/fruit/spin", async (HttpContext ctx, PublicFruitSpinReq req, FruitMachineService fruitSvc, CancellationToken ct) =>
+{
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    if (!accountRegex.IsMatch(acct))
+        return Results.Json(new { ok = false, error = "账号格式无效" }, statusCode: 400);
+    if (!ValidatePlayerToken(ctx, acct))
+        return Results.Json(new { ok = false, error = "登录态已过期，请先重新登录账号" }, statusCode: 401);
+
+    var result = await fruitSvc.SpinAsync(acct, req.CharacterName, req.Bets ?? new Dictionary<string, int>(), ct);
+    return Results.Json(result, statusCode: result.Ok ? 200 : 400);
+});
+
+app.MapGet("/api/public/fruit/leaderboard", (string? period, string? mode, int? limit) =>
+{
+    string p = period?.Trim().ToLowerInvariant() switch { "today" => "today", "week" => "week", _ => "all" };
+    string m = mode?.Trim().ToLowerInvariant() == "loss" ? "loss" : "win";
+    return Results.Json(new
+    {
+        ok = true,
+        period = p,
+        mode = m,
+        rows = db.QueryFruitLeaderboard(p, m, limit ?? 20)
+    });
+});
+
+app.MapGet("/api/public/fruit/jackpots", (int? limit) =>
+    Results.Json(new { ok = true, items = db.QueryFruitJackpots(limit ?? 15) }));
+
+app.MapGet("/api/admin/fruit/overview", (FruitMachineService fruitSvc, string? account, int? limit) =>
+{
+    var env = fruitSvc.GetConfigEnvelope();
+    return Results.Json(new
+    {
+        ok = true,
+        revision = env.Revision,
+        updatedBy = env.UpdatedBy,
+        updatedAt = env.UpdatedAt,
+        config = env.Config,
+        theoreticalRtp = FruitMachineService.CalculateTheoreticalRtp(env.Config),
+        board = FruitMachineService.Board,
+        stats = db.GetFruitStatsSummary(),
+        recentSpins = db.QueryFruitHistory(account, limit ?? 50),
+        jackpots = db.QueryFruitJackpots(20)
+    });
+});
+
+app.MapPost("/api/admin/fruit/config", (HttpContext ctx, SaveFruitConfigReq req, FruitMachineService fruitSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var cfg = req.Config ?? new FruitMachineConfig();
+    if (!string.IsNullOrWhiteSpace(req.ApplyPreset))
+    {
+        cfg.Preset = req.ApplyPreset.Trim().ToLowerInvariant();
+        cfg.TileWeights = FruitMachineService.PresetWeights(cfg.Preset);
+    }
+    var (ok, err, saved) = fruitSvc.SaveConfig(req.ExpectedRevision, cfg, admin);
+    if (!ok)
+        return Results.Json(new { ok = false, error = err, current = saved }, statusCode: 409);
+
+    double rtp = FruitMachineService.CalculateTheoreticalRtp(saved!.Config);
+    db.AppendAudit(admin, "save-fruit-config", "fruit-machine",
+        $"rev={saved.Revision}, enabled={saved.Config.Enabled}, ceraPerPoint={saved.Config.CeraPerPoint}, dailyLimit={saved.Config.DailyLimit}, preset={saved.Config.Preset}, rtp={rtp}%", true);
+    return Results.Json(new
+    {
+        ok = true,
+        revision = saved.Revision,
+        updatedBy = saved.UpdatedBy,
+        updatedAt = saved.UpdatedAt,
+        config = saved.Config,
+        theoreticalRtp = rtp
+    });
+});
+
+app.MapPost("/api/admin/fruit/reset-board", (HttpContext ctx, ResetFruitBoardReq req) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    string scope = req.Scope?.Trim().ToLowerInvariant() switch { "today" => "today", "week" => "week", _ => "all" };
+    int deleted = db.ResetFruitHistory(scope);
+    db.AppendAudit(admin, "reset-fruit-board", scope, $"deleted={deleted}", true);
+    return Results.Json(new { ok = true, scope, deleted });
+});
+
 app.Run();
 
 // Request DTOs
@@ -1956,3 +2091,7 @@ public sealed record SaveDomainReq(long? ExpectedRevision, JsonElement Content);
 public sealed record ServerNameReq(string? ServerName);
 public sealed record DungeonReviewReq(string? RunKey, string? Status, string? Note);
 public sealed record DungeonRulesReq(int MinClearMs, string? FastClearAction, int FreqWindowMinutes, int FreqMaxRuns);
+public sealed record PublicFruitStateReq(string? Account, string? CharacterName);
+public sealed record PublicFruitSpinReq(string? Account, string? CharacterName, Dictionary<string, int>? Bets);
+public sealed record SaveFruitConfigReq(long? ExpectedRevision, FruitMachineConfig? Config, string? ApplyPreset = null);
+public sealed record ResetFruitBoardReq(string? Scope);

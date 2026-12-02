@@ -16,6 +16,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\launcher.html" LogicalName="PlayerLauncher.Assets.launcher.html" />
     <EmbeddedResource Include="Assets\hero_bg.jpg" LogicalName="PlayerLauncher.Assets.hero_bg.jpg" />
+    <EmbeddedResource Include="Assets\fruit_machine.html" LogicalName="PlayerLauncher.Assets.fruit_machine.html" />
   </ItemGroup>
   <ItemGroup Condition="'$(DefaultControlCenterUrl)' != ''">
     <AssemblyMetadata Include="DefaultControlCenterUrl" Value="$(DefaultControlCenterUrl)" />

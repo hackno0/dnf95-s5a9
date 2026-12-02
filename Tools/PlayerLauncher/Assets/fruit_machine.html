@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>幸运水果机</title>
+<style>
+  :root {
+    --frame-outer: #0c1420;
+    --frame-border: #3a5678;
+    --frame-highlight: #6fa3d6;
+    --panel-bg: #111b28;
+    --panel-inner: #0d1622;
+    --slot-bg: #0f212a;
+    --gold: #f5c451;
+    --gold-bright: #ffe28a;
+    --amber: #f59e0b;
+    --emerald: #34d399;
+    --rose: #fb7185;
+    --text: #e6eef8;
+    --muted: #8ea3be;
+    --btn-bg: #1c2c40;
+    --btn-border: #3b5575;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-drag: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--frame-outer);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+    font-size: 12px;
+  }
+
+  /* 经典 DNF 深蓝金属双层边框外壳 */
+  .window-shell {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column;
+    background: linear-gradient(180deg, #162334 0%, #0d1520 100%);
+    border: 2px solid #48688f;
+    box-shadow: inset 0 1px 0 rgba(160, 210, 255, 0.35), inset 0 0 0 1px #091018;
+    position: relative;
+  }
+
+  /* 标题栏（可拖拽） */
+  .titlebar {
+    height: 32px;
+    flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(180deg, #27446a 0%, #172b45 55%, #111f33 100%);
+    border-bottom: 1px solid #486b94;
+    box-shadow: inset 0 1px 0 rgba(180, 224, 255, 0.35);
+    position: relative;
+    cursor: move;
+  }
+  .titlebar-text {
+    font-size: 14px; font-weight: 700; letter-spacing: 2px;
+    color: #eaf4ff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85), 0 0 10px rgba(105, 175, 255, 0.35);
+  }
+  .titlebar-close {
+    position: absolute; right: 7px; top: 5px;
+    width: 22px; height: 22px;
+    border-radius: 3px;
+    border: 1px solid #4a6b90;
+    background: linear-gradient(180deg, #29415e 0%, #17273b 100%);
+    color: #d7e7f9;
+    font-size: 13px; line-height: 1;
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .titlebar-close:hover { background: linear-gradient(180deg, #8a2c38 0%, #5a1b24 100%); border-color: #d66a78; color: #fff; }
+
+  /* 顶部信息条：余额 / 次数 / 角色 / 音效 / 关闭 */
+  .status-bar {
+    height: 36px;
+    flex-shrink: 0;
+    padding: 5px 12px;
+    display: flex; align-items: center; gap: 8px;
+    background: linear-gradient(180deg, #131e2c 0%, #0e1722 100%);
+    border-bottom: 1px solid #26394f;
+  }
+  .stat-pill {
+    height: 26px;
+    padding: 0 10px;
+    display: flex; align-items: center; gap: 6px;
+    background: #09111a;
+    border: 1px solid #2d445f;
+    border-radius: 3px;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+  }
+  .stat-pill.balance { min-width: 245px; }
+  .stat-pill.limit { min-width: 145px; }
+  .diamond {
+    width: 6px; height: 6px;
+    background: var(--gold);
+    transform: rotate(45deg);
+    box-shadow: 0 0 6px rgba(245, 196, 81, 0.75);
+    flex-shrink: 0;
+  }
+  .stat-label { color: #b8cbe0; font-size: 12px; }
+  .stat-val { color: var(--gold-bright); font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .stat-sub { color: #6e88a6; font-size: 11px; margin-left: auto; font-variant-numeric: tabular-nums; }
+  .char-select {
+    height: 26px; padding: 0 8px;
+    background: #0b141f; color: #dce8f6;
+    border: 1px solid #304966; border-radius: 3px;
+    font-size: 12px; outline: none; max-width: 155px;
+  }
+  .status-spacer { flex: 1; }
+  .dnf-btn {
+    height: 26px; padding: 0 12px;
+    border-radius: 3px;
+    border: 1px solid #446488;
+    background: linear-gradient(180deg, #273e5a 0%, #192a3f 55%, #132032 100%);
+    color: #e2eefc;
+    font-size: 12px; font-weight: 600;
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(165, 210, 255, 0.25);
+    transition: filter 0.12s, transform 0.08s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  }
+  .dnf-btn:hover:not(:disabled) { filter: brightness(1.18); border-color: #6b99cb; }
+  .dnf-btn:active:not(:disabled) { transform: translateY(1px); }
+  .dnf-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .dnf-btn.gold {
+    border-color: #c89434;
+    background: linear-gradient(180deg, #8b6018 0%, #5e3d0d 55%, #462c08 100%);
+    color: #fff3c7;
+    box-shadow: inset 0 1px 0 rgba(255, 232, 160, 0.45), 0 0 10px rgba(245, 179, 46, 0.2);
+  }
+  .dnf-btn.gold:hover:not(:disabled) { filter: brightness(1.16); border-color: #f3c45d; }
+  .dnf-btn.active-toggle {
+    border-color: #d9a03b;
+    background: linear-gradient(180deg, #4b3915 0%, #30230c 100%);
+    color: #ffd97a;
+  }
+  .icon-mini { width: 28px; padding: 0; font-size: 13px; }
+
+  /* 中央主区：左 24 格盘面 + 右 结算/排行榜 */
+  .main-stage {
+    flex: 1; min-height: 0;
+    padding: 8px 12px 6px;
+    display: flex; gap: 10px;
+  }
+
+  /* 左侧 7x7 经典环形水果机盘面 */
+  .board-frame {
+    width: 446px; height: 446px;
+    flex-shrink: 0;
+    padding: 5px;
+    background: linear-gradient(180deg, #0a141d 0%, #071018 100%);
+    border: 1px solid #355273;
+    border-radius: 4px;
+    box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.85);
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    grid-template-rows: repeat(7, 1fr);
+    gap: 3px;
+    position: relative;
+  }
+
+  .tile {
+    position: relative;
+    border-radius: 4px;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    overflow: hidden;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    padding-top: 2px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -14px 12px rgba(0, 0, 0, 0.35);
+    transition: transform 0.08s, box-shadow 0.08s;
+  }
+  .tile.tone-teal      { background: linear-gradient(180deg, #1b9396 0%, #0f5f68 100%); }
+  .tile.tone-green     { background: linear-gradient(180deg, #2fb35c 0%, #19743a 100%); }
+  .tile.tone-dark      { background: linear-gradient(180deg, #2b323d 0%, #14181f 100%); border-color: #708094; }
+  .tile.tone-gold      { background: linear-gradient(180deg, #3c3018 0%, #1a1409 100%); border-color: #eab308; }
+  .tile.tone-crimson   { background: linear-gradient(180deg, #d83636 0%, #8b1a1a 100%); }
+  .tile.tone-rose      { background: linear-gradient(180deg, #e05275 0%, #982545 100%); }
+  .tile.tone-cyan      { background: linear-gradient(180deg, #2ba5cc 0%, #166886 100%); }
+  .tile.tone-emerald   { background: linear-gradient(180deg, #1ea87a 0%, #10654a 100%); }
+  .tile.tone-mint      { background: linear-gradient(180deg, #3bbf8b 0%, #1d7a55 100%); }
+  .tile.tone-amber     { background: linear-gradient(180deg, #de9324 0%, #94590f 100%); }
+  .tile.tone-blue      { background: linear-gradient(180deg, #2977c2 0%, #16487a 100%); }
+  .tile.tone-scarlet   { background: linear-gradient(180deg, #df4538 0%, #942119 100%); }
+  .tile.tone-ruby      { background: linear-gradient(180deg, #c21d2d 0%, #6e0d18 100%); border-color: #f87171; }
+  .tile.tone-lime      { background: linear-gradient(180deg, #74b92e 0%, #447616 100%); }
+  .tile.tone-sky       { background: linear-gradient(180deg, #2993d1 0%, #155986 100%); }
+  .tile.tone-luck_green {
+    background: radial-gradient(circle at 50% 45%, #86efac 0%, #22c55e 45%, #15803d 100%);
+    border-color: #bef264;
+  }
+  .tile.tone-luck_red {
+    background: radial-gradient(circle at 50% 45%, #fde047 0%, #ef4444 50%, #991b1b 100%);
+    border-color: #fde047;
+  }
+
+  .tile-svg { width: 40px; height: 39px; display: block; filter: drop-shadow(0 2px 2px rgba(0,0,0,0.55)); }
+  .tile.is-small .tile-svg { width: 34px; height: 34px; margin-top: 2px; }
+  .tile-mult {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 15px;
+    background: rgba(6, 12, 20, 0.82);
+    color: #ffe394;
+    font-size: 10.5px; font-weight: 800; line-height: 15px; text-align: center;
+    letter-spacing: 0.3px;
+    font-variant-numeric: tabular-nums;
+  }
+  .tile.is-luck .tile-mult { display: none; }
+  .tile-luck-text {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 900; line-height: 1.05; text-align: center;
+    color: #fff;
+    text-shadow: 0 1px 0 #000, 1px 0 0 #000, -1px 0 0 #000, 0 -1px 0 #000, 0 2px 4px rgba(0,0,0,0.8);
+    transform: rotate(-10deg);
+  }
+
+  /* 跑马灯高亮与拖尾 */
+  .tile.trail-2 {
+    box-shadow: inset 0 0 14px rgba(255, 215, 90, 0.45), 0 0 6px rgba(255, 195, 50, 0.4);
+    border-color: rgba(255, 224, 120, 0.7);
+  }
+  .tile.trail-1 {
+    box-shadow: inset 0 0 18px rgba(255, 225, 110, 0.75), 0 0 10px rgba(255, 200, 50, 0.65);
+    border-color: #ffd666;
+  }
+  .tile.active {
+    z-index: 5;
+    border: 2px solid #fff7c2 !important;
+    box-shadow: 0 0 16px 3px rgba(255, 210, 60, 0.95), inset 0 0 18px rgba(255, 250, 190, 0.85) !important;
+    filter: brightness(1.32);
+    transform: scale(1.04);
+  }
+  .tile.hit-win {
+    z-index: 6;
+    border: 2px solid #ffe875 !important;
+    animation: hitPulse 0.65s ease-in-out infinite alternate;
+  }
+  @keyframes hitPulse {
+    from { box-shadow: 0 0 12px 2px rgba(255, 215, 64, 0.85), inset 0 0 12px rgba(255, 240, 160, 0.55); filter: brightness(1.18); }
+    to   { box-shadow: 0 0 22px 5px rgba(255, 232, 110, 1), inset 0 0 22px rgba(255, 255, 220, 0.95); filter: brightness(1.38); }
+  }
+
+  /* 盘面正中央 5x5 幸运追奖区 */
+  .center-arena {
+    grid-column: 2 / 7;
+    grid-row: 2 / 7;
+    background: radial-gradient(circle at 50% 42%, #132c33 0%, #0b1b22 65%, #071218 100%);
+    border: 1px solid #244052;
+    border-radius: 4px;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 14px 12px 12px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .chase-ring {
+    width: 174px; height: 174px;
+    border-radius: 50%;
+    border: 2px solid #9e8451;
+    box-shadow: 0 0 0 4px rgba(13, 30, 38, 0.9), 0 0 0 5px rgba(158, 132, 81, 0.45), inset 0 0 28px rgba(0, 0, 0, 0.8);
+    background: radial-gradient(circle at 50% 45%, #162e36 0%, #09161c 100%);
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    position: relative;
+  }
+  .chase-ring.celebrating {
+    border-color: #ffd966;
+    box-shadow: 0 0 24px rgba(255, 208, 72, 0.65), inset 0 0 28px rgba(255, 210, 80, 0.25);
+  }
+  .chase-slot {
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    background: rgba(5, 12, 18, 0.85);
+    border: 1.5px solid #355064;
+    display: flex; align-items: center; justify-content: center;
+    transition: border-color 0.2s, transform 0.2s;
+  }
+  .chase-slot.lit {
+    border-color: #f8cd57;
+    box-shadow: 0 0 12px rgba(248, 205, 87, 0.65);
+    transform: scale(1.06);
+  }
+  .chase-slot svg { width: 34px; height: 34px; }
+
+  .center-status-wrap {
+    text-align: center;
+    width: 100%;
+  }
+  .chase-title {
+    font-size: 13px; font-weight: 700; color: #f5d88c;
+    letter-spacing: 1px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  }
+  .round-msg {
+    margin-top: 4px;
+    font-size: 12px; color: #9db7cf;
+    min-height: 18px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .round-msg.win { color: #ffe17d; font-weight: 700; }
+  .round-msg.lose { color: #92abc4; }
+  .round-msg.err { color: #fb7185; }
+
+  .center-actions {
+    display: flex; gap: 8px;
+  }
+
+  /* 右侧面板：本局结算 / 排行榜 + 底部大奖播报 */
+  .side-panel {
+    flex: 1; min-width: 0;
+    display: flex; flex-direction: column;
+    background: linear-gradient(180deg, #101a27 0%, #0b131d 100%);
+    border: 1px solid #324c6b;
+    border-radius: 4px;
+    padding: 8px;
+    gap: 7px;
+  }
+  .tab-row {
+    display: grid; gap: 6px;
+  }
+  .tab-row.cols-2 { grid-template-columns: 1fr 1fr; }
+  .tab-row.cols-3 { grid-template-columns: 1fr 1fr 1fr; }
+  .tab-btn {
+    height: 27px;
+    border-radius: 3px;
+    border: 1px solid #324d6d;
+    background: linear-gradient(180deg, #1b2c40 0%, #122030 100%);
+    color: #9cb5d0;
+    font-size: 12px; font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn:hover { color: #e2efff; border-color: #547ca8; }
+  .tab-btn.active {
+    background: linear-gradient(180deg, #2d4e75 0%, #1b3452 100%);
+    border-color: #79a9de;
+    color: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(190, 228, 255, 0.35);
+  }
+  .tab-btn.sub { height: 24px; font-size: 11.5px; }
+
+  .side-body {
+    flex: 1; min-height: 0;
+    background: #080f18;
+    border: 1px solid #24384e;
+    border-radius: 3px;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .side-body::-webkit-scrollbar { width: 5px; }
+  .side-body::-webkit-scrollbar-thumb { background: #2c435e; border-radius: 3px; }
+
+  .rank-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .rank-table th {
+    text-align: left; color: #7e97b4; font-weight: 600;
+    padding: 4px 6px; border-bottom: 1px solid #1e3147;
+    font-size: 11px;
+  }
+  .rank-table th.num, .rank-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .rank-table td {
+    padding: 5px 6px; border-bottom: 1px solid rgba(36, 56, 78, 0.45);
+    color: #d6e4f4;
+  }
+  .rank-table tr:nth-child(even) td { background: rgba(255, 255, 255, 0.02); }
+  .rank-num {
+    display: inline-block; width: 18px; text-align: center;
+    font-weight: 700; color: #8aa3be; margin-right: 4px;
+  }
+  .rank-num.top1 { color: #ffd75e; }
+  .rank-num.top2 { color: #d4e0ee; }
+  .rank-num.top3 { color: #e29d63; }
+  .net-pos { color: var(--emerald); font-weight: 700; }
+  .net-neg { color: var(--rose); font-weight: 600; }
+  .empty-tip { text-align: center; color: #647b96; padding: 36px 10px; font-size: 12px; }
+
+  /* 本局结算详情卡片 */
+  .settle-hero {
+    background: linear-gradient(180deg, #132234 0%, #0c1724 100%);
+    border: 1px solid #2b4460;
+    border-radius: 4px;
+    padding: 10px;
+    margin-bottom: 8px;
+  }
+  .settle-hero-top {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .settle-big { font-size: 15px; font-weight: 800; color: var(--gold-bright); }
+  .settle-kv {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    text-align: center;
+    background: rgba(5, 11, 18, 0.65);
+    border-radius: 3px;
+    padding: 6px 4px;
+  }
+  .settle-kv .k { font-size: 10.5px; color: #7e97b4; }
+  .settle-kv .v { font-size: 13px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .hit-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 7px; margin-bottom: 4px;
+    background: rgba(24, 42, 62, 0.45);
+    border: 1px solid #243a53;
+    border-radius: 3px;
+  }
+  .hit-row.won { border-color: rgba(245, 196, 81, 0.55); background: rgba(90, 65, 16, 0.28); }
+  .mini-hist-title { font-size: 11px; color: #7e97b4; margin: 8px 0 4px; font-weight: 600; }
+
+  /* 底部大奖播报条 */
+  .jackpot-bar {
+    height: 28px; flex-shrink: 0;
+    display: flex; align-items: center; gap: 7px;
+    padding: 0 8px;
+    background: #0a121b;
+    border: 1px solid #354e6b;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .jackpot-badge {
+    flex-shrink: 0;
+    padding: 1px 6px; border-radius: 2px;
+    background: linear-gradient(180deg, #a66c14 0%, #6d4409 100%);
+    border: 1px solid #e0a742;
+    color: #fff1c2; font-size: 11px; font-weight: 700;
+  }
+  .jackpot-text {
+    flex: 1; min-width: 0;
+    font-size: 11.5px; color: #d8c28e;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* 底部押注栏（8 图标 + 筹码档位 + 清空 + 开始） */
+  .bet-bar {
+    height: 76px; flex-shrink: 0;
+    padding: 6px 12px 8px;
+    display: flex; align-items: center; gap: 8px;
+    background: linear-gradient(180deg, #131f2f 0%, #0b131e 100%);
+    border-top: 1px solid #2b435e;
+  }
+  .bet-grid {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px;
+    flex: 1;
+  }
+  .bet-btn {
+    height: 60px;
+    border-radius: 4px;
+    border: 1.5px solid #385577;
+    background: linear-gradient(180deg, #1c2f45 0%, #101c2b 100%);
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 4px 2px 3px;
+    cursor: pointer;
+    position: relative;
+    transition: transform 0.08s, border-color 0.12s;
+  }
+  .bet-btn:hover:not(:disabled) { border-color: #74a9e0; filter: brightness(1.15); }
+  .bet-btn:active:not(:disabled) { transform: scale(0.96); }
+  .bet-btn.has-bet {
+    border-color: #f0be4f;
+    background: linear-gradient(180deg, #322a16 0%, #1c170b 100%);
+    box-shadow: inset 0 0 10px rgba(245, 196, 81, 0.25), 0 0 6px rgba(245, 196, 81, 0.3);
+  }
+  .bet-btn svg { width: 32px; height: 32px; display: block; }
+  .bet-count {
+    width: 90%; height: 17px; line-height: 17px;
+    text-align: center;
+    background: #080f18;
+    border: 1px solid #29405b;
+    border-radius: 2px;
+    color: #9cb4cf;
+    font-size: 12px; font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .bet-btn.has-bet .bet-count { color: #ffe078; border-color: #a87e28; }
+  .bet-mult-tag {
+    position: absolute; top: 1px; right: 2px;
+    font-size: 8.5px; color: #b8d3f2; font-weight: 700;
+    background: rgba(8, 15, 24, 0.78); padding: 0 2px; border-radius: 2px;
+    line-height: 12px;
+  }
+
+  .bet-controls {
+    width: 218px; flex-shrink: 0;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .bet-meta-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  }
+  .step-pills { display: flex; gap: 3px; }
+  .step-pill {
+    height: 20px; padding: 0 5px;
+    border-radius: 2px; border: 1px solid #355170;
+    background: #101b29; color: #95b0ce;
+    font-size: 10.5px; font-weight: 700; cursor: pointer;
+  }
+  .step-pill.active {
+    background: #463412; border-color: #e2aa3b; color: #ffe28a;
+  }
+  .total-bet-label { font-size: 12px; color: #b5cbe4; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .total-bet-label strong { color: #ffe078; }
+  .bet-action-row { display: grid; grid-template-columns: 74px 1fr; gap: 6px; }
+  .bet-action-row .dnf-btn { height: 34px; font-size: 13px; letter-spacing: 1px; }
+
+  .toast {
+    position: absolute; left: 50%; top: 76px; transform: translateX(-50%);
+    background: rgba(12, 22, 35, 0.95);
+    border: 1px solid #d9a03b;
+    color: #ffe8a6;
+    padding: 6px 14px; border-radius: 4px;
+    font-size: 12px; font-weight: 600;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.7);
+    z-index: 40;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  }
+  .toast.show { opacity: 1; }
+  .toast.err { border-color: #f43f5e; color: #fecdd3; }
+</style>
+</head>
+<body>
+<div class="window-shell">
+  <!-- 顶部可拖拽标题栏 -->
+  <div class="titlebar" id="titleBar">
+    <span class="titlebar-text">幸运水果机</span>
+    <button class="titlebar-close" id="btnTopClose" title="关闭 (ESC)">✕</button>
+  </div>
+
+  <!-- 状态栏 -->
+  <div class="status-bar">
+    <div class="stat-pill balance" id="balancePill" title="点券余额实时同步">
+      <span class="diamond"></span>
+      <span class="stat-label">余额</span>
+      <span class="stat-val" id="valPoints">--</span>
+      <span class="stat-sub" id="valCeraSub">加载中…</span>
+    </div>
+    <div class="stat-pill limit">
+      <span class="diamond"></span>
+      <span class="stat-label" id="valLimitText">不限次数</span>
+    </div>
+    <select class="char-select" id="selChar" title="切换结算角色"></select>
+    <div class="status-spacer"></div>
+    <button class="dnf-btn icon-mini" id="btnRefresh" title="刷新余额与榜单">↻</button>
+    <button class="dnf-btn icon-mini" id="btnMute" title="音效开关">🔊</button>
+    <button class="dnf-btn" id="btnClose">关闭</button>
+  </div>
+
+  <!-- 主区域 -->
+  <div class="main-stage">
+    <!-- 左：24格水果机盘面 -->
+    <div class="board-frame" id="boardGrid">
+      <div class="center-arena">
+        <div class="chase-ring" id="chaseRing">
+          <div class="chase-slot" id="chase0"></div>
+          <div class="chase-slot" id="chase1"></div>
+          <div class="chase-slot" id="chase2"></div>
+        </div>
+        <div class="center-status-wrap">
+          <div class="chase-title" id="chaseTitle">幸运追奖</div>
+          <div class="round-msg" id="roundMsg">请点击下方水果图标下注，点击开始启动转盘</div>
+        </div>
+        <div class="center-actions">
+          <button class="dnf-btn" id="btnRepeat">沿用上局</button>
+          <button class="dnf-btn" id="btnSkip">跳过动画</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：本局结算 / 排行榜 + 大奖播报 -->
+    <div class="side-panel">
+      <div class="tab-row cols-2">
+        <button class="tab-btn" id="tabSettle" data-tab="settle">本局结算</button>
+        <button class="tab-btn active" id="tabRank" data-tab="rank">排行榜</button>
+      </div>
+
+      <div id="rankControls">
+        <div class="tab-row cols-3" style="margin-bottom:6px;">
+          <button class="tab-btn sub active" data-period="today">当日</button>
+          <button class="tab-btn sub" data-period="week">本周</button>
+          <button class="tab-btn sub" data-period="all">累计</button>
+        </div>
+        <div class="tab-row cols-2">
+          <button class="tab-btn sub active" data-mode="win">获分榜</button>
+          <button class="tab-btn sub" data-mode="loss">输分榜</button>
+        </div>
+      </div>
+
+      <div class="side-body" id="sideBody">
+        <div class="empty-tip">正在加载排行榜…</div>
+      </div>
+
+      <div class="jackpot-bar">
+        <span class="jackpot-badge">大奖</span>
+        <span class="jackpot-text" id="jackpotTicker">暂无大奖播报</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部 8 图标下注栏 -->
+  <div class="bet-bar">
+    <div class="bet-grid" id="betGrid"></div>
+    <div class="bet-controls">
+      <div class="bet-meta-row">
+        <div class="step-pills" id="stepPills"></div>
+        <span class="total-bet-label">已押 <strong id="valTotalBet">0</strong></span>
+      </div>
+      <div class="bet-action-row">
+        <button class="dnf-btn" id="btnClear">清空</button>
+        <button class="dnf-btn gold" id="btnStart">开始</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+(() => {
+  // === 高品质内联矢量街机水果图标（零外部依赖） ===
+  const ICONS = {
+    bar_big: `<svg viewBox="0 0 48 48"><rect x="4" y="6" width="40" height="11" rx="2.5" fill="#181209" stroke="#f6c94c" stroke-width="2"/><text x="24" y="14.5" text-anchor="middle" fill="#ffe485" font-size="9.5" font-weight="900" font-family="Arial Black">BAR</text><rect x="4" y="19" width="40" height="11" rx="2.5" fill="#181209" stroke="#f6c94c" stroke-width="2"/><text x="24" y="27.5" text-anchor="middle" fill="#ffe485" font-size="9.5" font-weight="900" font-family="Arial Black">BAR</text><rect x="4" y="32" width="40" height="11" rx="2.5" fill="#181209" stroke="#f6c94c" stroke-width="2"/><text x="24" y="40.5" text-anchor="middle" fill="#ffe485" font-size="9.5" font-weight="900" font-family="Arial Black">BAR</text></svg>`,
+    bar_small: `<svg viewBox="0 0 48 48"><rect x="6" y="8" width="36" height="10" rx="2" fill="#181e27" stroke="#cbd5e1" stroke-width="1.8"/><text x="24" y="16" text-anchor="middle" fill="#f1f5f9" font-size="8.5" font-weight="900" font-family="Arial Black">BAR</text><rect x="6" y="20" width="36" height="10" rx="2" fill="#181e27" stroke="#cbd5e1" stroke-width="1.8"/><text x="24" y="28" text-anchor="middle" fill="#f1f5f9" font-size="8.5" font-weight="900" font-family="Arial Black">BAR</text><rect x="6" y="32" width="36" height="10" rx="2" fill="#181e27" stroke="#cbd5e1" stroke-width="1.8"/><text x="24" y="40" text-anchor="middle" fill="#f1f5f9" font-size="8.5" font-weight="900" font-family="Arial Black">BAR</text></svg>`,
+    seven: `<svg viewBox="0 0 48 48"><defs><linearGradient id="g7" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ff6b6b"/><stop offset="55%" stop-color="#dc2626"/><stop offset="100%" stop-color="#7f1d1d"/></linearGradient></defs><text x="15" y="37" text-anchor="middle" fill="url(#g7)" stroke="#ffe58f" stroke-width="2.2" font-size="33" font-weight="900" font-family="Impact,Arial Black">7</text><text x="33" y="39" text-anchor="middle" fill="url(#g7)" stroke="#ffe58f" stroke-width="2.2" font-size="33" font-weight="900" font-family="Impact,Arial Black">7</text></svg>`,
+    star: `<svg viewBox="0 0 48 48"><defs><linearGradient id="gs" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fff7b0"/><stop offset="55%" stop-color="#facc15"/><stop offset="100%" stop-color="#ca8a04"/></linearGradient></defs><polygon points="18,6 22,15 32,16 24.5,22.5 26.8,32 18,27 9.2,32 11.5,22.5 4,16 14,15" fill="url(#gs)" stroke="#713f12" stroke-width="1.6"/><polygon points="33,17 36,24 44,24.8 38,30 39.8,38 33,33.8 26.2,38 28,30 22,24.8 30,24" fill="url(#gs)" stroke="#713f12" stroke-width="1.6"/></svg>`,
+    watermelon: `<svg viewBox="0 0 48 48"><path d="M6,26 A18,18 0 0,0 42,26 Z" fill="#15803d" stroke="#052e16" stroke-width="2"/><path d="M9.5,26 A14.5,14.5 0 0,0 38.5,26 Z" fill="#dcfce7"/><path d="M12,26 A12,12 0 0,0 36,26 Z" fill="#ef4444"/><ellipse cx="18" cy="30" rx="1.4" ry="2.2" fill="#1c1917" transform="rotate(-15 18 30)"/><ellipse cx="24" cy="32" rx="1.4" ry="2.2" fill="#1c1917"/><ellipse cx="30" cy="30" rx="1.4" ry="2.2" fill="#1c1917" transform="rotate(15 30 30)"/><circle cx="24" cy="18" r="10" fill="#16a34a" stroke="#052e16" stroke-width="1.6"/><path d="M19,9 Q22,18 19,27 M24,8 Q26,18 24,28 M29,9 Q28,18 29,27" stroke="#064e3b" stroke-width="1.8" fill="none"/></svg>`,
+    bell: `<svg viewBox="0 0 48 48"><defs><linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fef08a"/><stop offset="50%" stop-color="#eab308"/><stop offset="100%" stop-color="#a16207"/></linearGradient></defs><circle cx="24" cy="9" r="3.5" fill="#fde047" stroke="#713f12" stroke-width="1.5"/><path d="M24,11 C15,11 11,18 11,27 L7,34 C7,36 14,38 24,38 C34,38 41,36 41,34 L37,27 C37,18 33,11 24,11 Z" fill="url(#gb)" stroke="#713f12" stroke-width="2"/><circle cx="24" cy="39" r="4.5" fill="#ca8a04" stroke="#713f12" stroke-width="1.5"/><path d="M16,18 C15,22 15,26 14,29" stroke="#fef9c3" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg>`,
+    lemon: `<svg viewBox="0 0 48 48"><defs><linearGradient id="gl" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#d9f99d"/><stop offset="55%" stop-color="#84cc16"/><stop offset="100%" stop-color="#3f6212"/></linearGradient></defs><ellipse cx="24" cy="26" rx="16" ry="12.5" fill="url(#gl)" stroke="#1a2e05" stroke-width="2" transform="rotate(-12 24 26)"/><path d="M27,13 C31,7 38,8 37,13 C34,15 30,15 27,13 Z" fill="#22c55e" stroke="#14532d" stroke-width="1.4"/><ellipse cx="18" cy="22" rx="4.5" ry="2.2" fill="rgba(255,255,255,0.45)" transform="rotate(-22 18 22)"/></svg>`,
+    orange: `<svg viewBox="0 0 48 48"><defs><linearGradient id="go" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fed7aa"/><stop offset="45%" stop-color="#f97316"/><stop offset="100%" stop-color="#9a3412"/></linearGradient></defs><circle cx="22" cy="27" r="14" fill="url(#go)" stroke="#431407" stroke-width="2"/><path d="M23,13 C27,6 35,7 34,13 C31,15 26,15 23,13 Z" fill="#22c55e" stroke="#14532d" stroke-width="1.4"/><circle cx="33" cy="32" r="9" fill="#fb923c" stroke="#7c2d12" stroke-width="1.5"/><circle cx="33" cy="32" r="6.8" fill="#ffedd5"/><circle cx="33" cy="32" r="5.5" fill="#fb923c"/><path d="M33,26.5 L33,37.5 M27.5,32 L38.5,32 M29,28 L37,36 M37,28 L29,36" stroke="#ffedd5" stroke-width="1.1"/></svg>`,
+    apple: `<svg viewBox="0 0 48 48"><defs><linearGradient id="ga" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fca5a5"/><stop offset="45%" stop-color="#ef4444"/><stop offset="100%" stop-color="#7f1d1d"/></linearGradient></defs><path d="M24,15 C19,11 10,14 10,24 C10,34 17,41 24,39 C31,41 38,34 38,24 C38,14 29,11 24,15 Z" fill="url(#ga)" stroke="#450a0a" stroke-width="2"/><path d="M24,15 C24,10 26,7 28,6" stroke="#78350f" stroke-width="2.4" stroke-linecap="round" fill="none"/><path d="M25,11 C30,6 37,8 35,13 C31,14 27,13 25,11 Z" fill="#22c55e" stroke="#14532d" stroke-width="1.3"/><ellipse cx="17" cy="22" rx="3.2" ry="5.5" fill="rgba(255,255,255,0.35)" transform="rotate(-18 17 22)"/></svg>`
+  };
+
+  function iconSvgFor(symbol, isBigBar) {
+    if (symbol === 'bar') return isBigBar ? ICONS.bar_big : ICONS.bar_small;
+    return ICONS[symbol] || ICONS.apple;
+  }
+
+  // === Web Audio API 复古街机音效引擎 ===
+  const Sfx = (() => {
+    let ctx = null;
+    let muted = localStorage.getItem('dnf95_fruit_mute') === '1';
+    function ensure() {
+      if (muted) return null;
+      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      return ctx;
+    }
+    function tone(freq, dur, type = 'triangle', gainVal = 0.08, delay = 0) {
+      const c = ensure(); if (!c) return;
+      const now = c.currentTime + delay;
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(gainVal, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      osc.connect(g); g.connect(c.destination);
+      osc.start(now); osc.stop(now + dur + 0.01);
+    }
+    return {
+      isMuted: () => muted,
+      toggleMute() { muted = !muted; localStorage.setItem('dnf95_fruit_mute', muted ? '1' : '0'); return muted; },
+      coin: () => { tone(980, 0.06, 'sine', 0.07); tone(1480, 0.09, 'sine', 0.06, 0.045); },
+      step: (idx) => tone(420 + (idx % 12) * 32, 0.045, 'square', 0.035),
+      win: () => { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.14, 'triangle', 0.09, i * 0.075)); },
+      jackpot: () => { [523, 659, 784, 1046, 1318, 1046, 1568].forEach((f, i) => tone(f, 0.18, 'sawtooth', 0.075, i * 0.08)); },
+      lose: () => { tone(300, 0.12, 'triangle', 0.06); tone(220, 0.18, 'triangle', 0.06, 0.1); }
+    };
+  })();
+
+  // === 状态管理 ===
+  const S = {
+    board: [],
+    symbols: [],
+    config: { enabled: true, ceraPerPoint: 100, dailyLimit: 0, maxBetPerSymbol: 99, maxTotalBet: 500, betSteps: [1, 5, 10, 50] },
+    bets: {},
+    lastBets: {},
+    step: 1,
+    skipAnim: localStorage.getItem('dnf95_fruit_skip') === '1',
+    spinning: false,
+    cursorIdx: 0,
+    activeTab: 'rank',
+    rankPeriod: 'today',
+    rankMode: 'win',
+    lastResult: null,
+    localHistory: [],
+    jackpots: [],
+    jpCursor: 0,
+    ceraBalance: 0,
+    pointsBalance: 0,
+    todayUsed: 0,
+    characterName: ''
+  };
+
+  let pendingReqId = 1;
+  const pendingMap = new Map();
+
+  function bridgeCall(action, data = {}) {
+    return new Promise((resolve, reject) => {
+      if (!window.chrome?.webview) {
+        reject(new Error('未检测到宿主桥接环境'));
+        return;
+      }
+      const id = 'fr_' + (pendingReqId++);
+      const timer = setTimeout(() => { pendingMap.delete(id); reject(new Error('请求超时')); }, 15000);
+      pendingMap.set(id, { resolve, reject, timer });
+      window.chrome.webview.postMessage(JSON.stringify({ id, action, data }));
+    });
+  }
+
+  if (window.chrome?.webview) {
+    window.chrome.webview.addEventListener('message', ev => {
+      let msg = ev.data;
+      if (typeof msg === 'string') { try { msg = JSON.parse(msg); } catch { return; } }
+      if (msg.type === 'response' && msg.id && pendingMap.has(msg.id)) {
+        const p = pendingMap.get(msg.id);
+        clearTimeout(p.timer);
+        pendingMap.delete(msg.id);
+        if (msg.ok) p.resolve(msg.data);
+        else p.reject(new Error(msg.error || '操作失败'));
+      } else if (msg.type === 'refresh') {
+        loadState();
+      }
+    });
+  }
+
+  let toastTimer = null;
+  function showToast(text, isErr = false) {
+    const el = document.getElementById('toast');
+    el.textContent = text;
+    el.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // === 渲染 24 格盘面 ===
+  function buildBoard() {
+    const grid = document.getElementById('boardGrid');
+    grid.querySelectorAll('.tile').forEach(n => n.remove());
+    S.board.forEach(t => {
+      const cell = document.createElement('div');
+      cell.className = `tile tone-${t.tone}${t.isSmall ? ' is-small' : ''}${t.isLuck ? ' is-luck' : ''}`;
+      cell.dataset.idx = String(t.index);
+      cell.style.gridRow = String(t.row + 1);
+      cell.style.gridColumn = String(t.col + 1);
+      cell.title = t.isLuck ? 'GOOD LUCK! 触发幸运追奖' : `${t.name} (×${t.multiplier})`;
+      if (t.isLuck) {
+        cell.innerHTML = `<div class="tile-luck-text"><span>GOOD</span><span>LUCK!</span></div>`;
+      } else {
+        cell.innerHTML = `<div class="tile-svg">${iconSvgFor(t.symbol, t.multiplier >= 100)}</div><div class="tile-mult">×${t.multiplier}</div>`;
+      }
+      grid.appendChild(cell);
+    });
+    setDefaultChaseWheel();
+  }
+
+  function setDefaultChaseWheel(indices) {
+    const fallback = ['apple', 'watermelon', 'bell'];
+    for (let i = 0; i < 3; i++) {
+      const slot = document.getElementById('chase' + i);
+      if (Array.isArray(indices) && indices[i] !== undefined && S.board[indices[i]]) {
+        const t = S.board[indices[i]];
+        slot.innerHTML = iconSvgFor(t.symbol, t.multiplier >= 100);
+        slot.classList.add('lit');
+      } else {
+        slot.innerHTML = iconSvgFor(fallback[i], false);
+        slot.classList.remove('lit');
+      }
+    }
+  }
+
+  // === 渲染底部 8 图标押注栏 ===
+  function buildBetBar() {
+    const wrap = document.getElementById('betGrid');
+    wrap.innerHTML = S.symbols.map(s => `
+      <button class="bet-btn" data-sym="${s.key}" title="左键 +${S.step} / 右键 -${S.step}（${s.name} 最大×${s.bigMult}）">
+        <span class="bet-mult-tag">×${s.bigMult}</span>
+        ${iconSvgFor(s.key, s.key === 'bar')}
+        <div class="bet-count" id="betCnt_${s.key}">0</div>
+      </button>
+    `).join('');
+
+    wrap.querySelectorAll('.bet-btn').forEach(btn => {
+      btn.addEventListener('click', () => adjustBet(btn.dataset.sym, S.step));
+      btn.addEventListener('contextmenu', e => { e.preventDefault(); adjustBet(btn.dataset.sym, -S.step); });
+    });
+
+    const stepsWrap = document.getElementById('stepPills');
+    const steps = S.config.betSteps || [1, 5, 10, 50];
+    if (!steps.includes(S.step)) S.step = steps[0];
+    stepsWrap.innerHTML = steps.map(st => `<button class="step-pill ${st === S.step ? 'active' : ''}" data-step="${st}">+${st}</button>`).join('');
+    stepsWrap.querySelectorAll('.step-pill').forEach(p => {
+      p.onclick = () => {
+        S.step = Number(p.dataset.step) || 1;
+        stepsWrap.querySelectorAll('.step-pill').forEach(x => x.classList.toggle('active', Number(x.dataset.step) === S.step));
+      };
+    });
+    updateBetUi();
+  }
+
+  function totalBet() {
+    return Object.values(S.bets).reduce((a, b) => a + (Number(b) || 0), 0);
+  }
+
+  function adjustBet(sym, delta) {
+    if (S.spinning) return;
+    const cur = S.bets[sym] || 0;
+    const tot = totalBet();
+    let next = cur + delta;
+    if (next < 0) next = 0;
+    if (next > S.config.maxBetPerSymbol) {
+      next = S.config.maxBetPerSymbol;
+      showToast(`单图标上限 ${S.config.maxBetPerSymbol} 分`, true);
+    }
+    const maxAllowed = S.config.maxTotalBet - (tot - cur);
+    if (next > maxAllowed) {
+      next = Math.max(0, maxAllowed);
+      showToast(`单局总押注上限 ${S.config.maxTotalBet} 分`, true);
+    }
+    if (next !== cur) {
+      S.bets[sym] = next;
+      Sfx.coin();
+      updateBetUi();
+    }
+  }
+
+  function updateBetUi() {
+    const tot = totalBet();
+    document.getElementById('valTotalBet').textContent = tot;
+    S.symbols.forEach(s => {
+      const v = S.bets[s.key] || 0;
+      const cnt = document.getElementById('betCnt_' + s.key);
+      if (cnt) {
+        cnt.textContent = v;
+        cnt.closest('.bet-btn').classList.toggle('has-bet', v > 0);
+      }
+    });
+    document.getElementById('btnStart').disabled = S.spinning || tot <= 0 || !S.config.enabled;
+    document.getElementById('btnClear').disabled = S.spinning || tot <= 0;
+    document.getElementById('btnRepeat').disabled = S.spinning || Object.values(S.lastBets || {}).every(v => !v);
+  }
+
+  function updateHeaderUi() {
+    document.getElementById('valPoints').textContent = S.pointsBalance.toLocaleString();
+    document.getElementById('valCeraSub').textContent = `${S.ceraBalance.toLocaleString()}点券 · 1分=${S.config.ceraPerPoint}`;
+    document.getElementById('valLimitText').textContent = S.config.dailyLimit > 0
+      ? `今日 ${S.todayUsed}/${S.config.dailyLimit} 次`
+      : '不限次数';
+    document.getElementById('btnSkip').classList.toggle('active-toggle', S.skipAnim);
+    document.getElementById('btnMute').textContent = Sfx.isMuted() ? '🔇' : '🔊';
+  }
+
+  // === 加载玩家实时余额 & 配置 & 排行榜 ===
+  async function loadState() {
+    try {
+      const st = await bridgeCall('fruit_state', { characterName: S.characterName });
+      if (!st || !st.ok) {
+        showToast(st?.error || '初始化失败', true);
+        return;
+      }
+      S.config = st.config || S.config;
+      S.ceraBalance = Number(st.ceraBalance || 0);
+      S.pointsBalance = Number(st.pointsBalance || 0);
+      S.todayUsed = Number(st.todayUsed || 0);
+      S.characterName = st.characterName || '';
+      if (st.lastBets && Object.keys(st.lastBets).length > 0 && Object.keys(S.lastBets).length === 0) {
+        S.lastBets = st.lastBets;
+      }
+      S.jackpots = st.jackpots || [];
+      refreshJackpotTicker();
+
+      const sel = document.getElementById('selChar');
+      const chars = st.characters || [];
+      sel.innerHTML = chars.length === 0
+        ? `<option value="">未创建角色</option>`
+        : chars.map(c => `<option value="${esc(c)}" ${c === S.characterName ? 'selected' : ''}>${esc(c)}</option>`).join('');
+
+      if (S.board.length === 0 && Array.isArray(st.board)) {
+        S.board = st.board;
+        S.symbols = st.symbols || [];
+        buildBoard();
+        buildBetBar();
+      } else {
+        updateBetUi();
+      }
+      updateHeaderUi();
+      if (!st.walletOk && st.walletError) {
+        setRoundMsg(st.walletError, 'err');
+      } else if (!S.config.enabled) {
+        setRoundMsg('幸运水果机暂由管理员暂停开放', 'err');
+      }
+      await loadLeaderboard();
+    } catch (e) {
+      setRoundMsg('连接服务器失败：' + (e.message || e), 'err');
+    }
+  }
+
+  async function loadLeaderboard() {
+    if (S.activeTab !== 'rank') return;
+    try {
+      const res = await bridgeCall('fruit_leaderboard', { period: S.rankPeriod, mode: S.rankMode, limit: 20 });
+      renderLeaderboard(res?.rows || []);
+    } catch (e) {
+      document.getElementById('sideBody').innerHTML = `<div class="empty-tip">加载排行榜失败</div>`;
+    }
+  }
+
+  function renderLeaderboard(rows) {
+    const body = document.getElementById('sideBody');
+    if (!rows.length) {
+      body.innerHTML = `<div class="empty-tip">当前周期暂无上榜记录，快来拿下榜首！</div>`;
+      return;
+    }
+    body.innerHTML = `
+      <table class="rank-table">
+        <thead><tr><th>角色</th><th class="num">返分</th><th class="num">净输赢</th></tr></thead>
+        <tbody>
+          ${rows.map(r => {
+            const topCls = r.rank <= 3 ? ` top${r.rank}` : '';
+            const netCls = r.netWin >= 0 ? 'net-pos' : 'net-neg';
+            const netStr = (r.netWin >= 0 ? '+' : '') + Number(r.netWin).toLocaleString();
+            return `<tr>
+              <td><span class="rank-num${topCls}">${r.rank}</span>${esc(r.characterName)}</td>
+              <td class="num">${Number(r.totalWin).toLocaleString()}</td>
+              <td class="num ${netCls}">${netStr}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderSettlement() {
+    const body = document.getElementById('sideBody');
+    const r = S.lastResult;
+    if (!r) {
+      body.innerHTML = `<div class="empty-tip">尚未进行本局游戏，押注并点击「开始」查看实时结算。</div>`;
+      return;
+    }
+    const netCls = r.netWin >= 0 ? 'net-pos' : 'net-neg';
+    const titleStr = r.bonusLabel ? `GOOD LUCK · ${r.bonusLabel}` : `${r.landingName}`;
+    body.innerHTML = `
+      <div class="settle-hero">
+        <div class="settle-hero-top">
+          <span class="settle-big">${esc(titleStr)}</span>
+          <span style="font-size:11px;color:#8fa6c2;">#${r.spinId}</span>
+        </div>
+        <div class="settle-kv">
+          <div><div class="k">本局押注</div><div class="v">${r.totalBet} 分</div></div>
+          <div><div class="k">本局返分</div><div class="v" style="color:var(--gold-bright);">${r.totalWin} 分</div></div>
+          <div><div class="k">净输赢</div><div class="v ${netCls}">${r.netWin >= 0 ? '+' : ''}${r.netWin} 分</div></div>
+        </div>
+      </div>
+      ${(r.hits || []).map(h => `
+        <div class="hit-row ${h.winPoints > 0 ? 'won' : ''}">
+          <span><strong>${esc(h.tileName)}</strong> <span style="color:#ffd875;">×${h.multiplier}</span></span>
+          <span style="font-variant-numeric:tabular-nums;">押 ${h.bet} → <strong style="color:${h.winPoints > 0 ? '#ffe078' : '#7b92ac'};">+${h.winPoints}</strong></span>
+        </div>
+      `).join('')}
+      ${S.localHistory.length > 0 ? `
+        <div class="mini-hist-title">本会话最近记录</div>
+        ${S.localHistory.slice(0, 6).map(x => `
+          <div class="hit-row" style="font-size:11px;padding:4px 6px;">
+            <span>${esc(x.label)}</span>
+            <span class="${x.net >= 0 ? 'net-pos' : 'net-neg'}">${x.net >= 0 ? '+' : ''}${x.net} 分</span>
+          </div>
+        `).join('')}
+      ` : ''}
+    `;
+  }
+
+  function refreshJackpotTicker() {
+    const el = document.getElementById('jackpotTicker');
+    if (!S.jackpots.length) {
+      el.textContent = '暂无大奖播报';
+      return;
+    }
+    const jp = S.jackpots[S.jpCursor % S.jackpots.length];
+    el.textContent = jp.text || `恭喜 ${jp.characterName} 赢得 ${jp.totalWin} 分！`;
+  }
+  setInterval(() => {
+    if (S.jackpots.length > 1) {
+      S.jpCursor = (S.jpCursor + 1) % S.jackpots.length;
+      refreshJackpotTicker();
+    }
+  }, 4500);
+
+  function setRoundMsg(text, cls = '') {
+    const el = document.getElementById('roundMsg');
+    el.textContent = text;
+    el.className = 'round-msg' + (cls ? ' ' + cls : '');
+  }
+
+  function highlightMarquee(idx, withTrail = true) {
+    const tiles = document.querySelectorAll('.tile');
+    tiles.forEach(el => el.classList.remove('active', 'trail-1', 'trail-2'));
+    const cur = document.querySelector(`.tile[data-idx="${idx}"]`);
+    if (cur) cur.classList.add('active');
+    if (withTrail) {
+      const t1 = document.querySelector(`.tile[data-idx="${(idx + 23) % 24}"]`);
+      const t2 = document.querySelector(`.tile[data-idx="${(idx + 22) % 24}"]`);
+      if (t1) t1.classList.add('trail-1');
+      if (t2) t2.classList.add('trail-2');
+    }
+  }
+
+  function clearHitPulse() {
+    document.querySelectorAll('.tile.hit-win').forEach(el => el.classList.remove('hit-win'));
+    document.getElementById('chaseRing').classList.remove('celebrating');
+  }
+
+  // === 真实感减速跑马灯动画（支持跳过动画） ===
+  async function animateSpin(targetIdx) {
+    clearHitPulse();
+    if (S.skipAnim) {
+      S.cursorIdx = targetIdx;
+      highlightMarquee(targetIdx, false);
+      return;
+    }
+    const loops = 3;
+    const dist = (targetIdx - S.cursorIdx + 24) % 24;
+    const totalSteps = loops * 24 + dist;
+    for (let step = 1; step <= totalSteps; step++) {
+      S.cursorIdx = (S.cursorIdx + 1) % 24;
+      highlightMarquee(S.cursorIdx, step < totalSteps);
+      Sfx.step(step);
+      let delay = 42;
+      if (step <= 6) delay = 105 - step * 10;
+      else if (step > totalSteps - 14) {
+        const remain = totalSteps - step;
+        delay = 55 + Math.pow(14 - remain, 1.75) * 3.1;
+      }
+      await new Promise(r => setTimeout(r, delay));
+    }
+  }
+
+  async function animateChaseWheel(indices) {
+    if (!indices || indices.length === 0) return;
+    const ring = document.getElementById('chaseRing');
+    ring.classList.add('celebrating');
+    if (!S.skipAnim) {
+      const pool = [0, 1, 4, 6, 7, 13, 15, 19, 2];
+      for (let i = 0; i < 10; i++) {
+        setDefaultChaseWheel([pool[(i) % pool.length], pool[(i + 3) % pool.length], pool[(i + 6) % pool.length]]);
+        Sfx.step(i + 5);
+        await new Promise(r => setTimeout(r, 75));
+      }
+    }
+    setDefaultChaseWheel(indices);
+  }
+
+  // === 核心开始旋转 ===
+  async function doSpin() {
+    if (S.spinning) return;
+    const tot = totalBet();
+    if (tot <= 0) return showToast('请先押注后再开始', true);
+    if (tot > S.pointsBalance) return showToast(`余额不足（需要 ${tot} 分，当前 ${S.pointsBalance} 分）`, true);
+
+    S.spinning = true;
+    S.lastBets = { ...S.bets };
+    clearHitPulse();
+    updateBetUi();
+    setRoundMsg('转盘飞转中，好运降临…');
+    document.getElementById('chaseTitle').textContent = '幸运追奖';
+
+    try {
+      const res = await bridgeCall('fruit_spin', { characterName: S.characterName, bets: S.bets });
+      if (!res || !res.ok) {
+        S.spinning = false;
+        updateBetUi();
+        setRoundMsg(res?.error || '开奖失败', 'err');
+        showToast(res?.error || '开奖失败', true);
+        return;
+      }
+
+      // 扣除后先更新为服务端权威余额（待动画结束后展示最终返奖）
+      await animateSpin(res.landingIndex);
+
+      if (res.bonusType && res.chaseWheelIndices && res.chaseWheelIndices.length > 0) {
+        document.getElementById('chaseTitle').textContent = '★ ' + res.bonusLabel + ' ★';
+        await animateChaseWheel(res.chaseWheelIndices);
+      } else if (res.bonusType === 'empty') {
+        document.getElementById('chaseTitle').textContent = res.bonusLabel || '幸运落空';
+      } else {
+        document.getElementById('chaseTitle').textContent = `${res.landingName}`;
+      }
+
+      // 高亮全部命中格子
+      (res.hits || []).forEach(h => {
+        const el = document.querySelector(`.tile[data-idx="${h.tileIndex}"]`);
+        if (el) el.classList.add('hit-win');
+      });
+
+      S.ceraBalance = Number(res.newCeraBalance || 0);
+      S.pointsBalance = Number(res.newPointsBalance || 0);
+      S.todayUsed = Number(res.todayUsed || S.todayUsed + 1);
+      S.lastResult = res;
+      S.localHistory.unshift({
+        label: res.bonusLabel ? `追奖·${res.bonusLabel}` : res.landingName,
+        net: res.netWin
+      });
+      if (S.localHistory.length > 20) S.localHistory.pop();
+
+      if (res.isJackpot && res.jackpotText) {
+        S.jackpots.unshift({ text: res.jackpotText, characterName: S.characterName, totalWin: res.totalWin });
+        S.jpCursor = 0;
+        refreshJackpotTicker();
+        Sfx.jackpot();
+        setRoundMsg(`🎉 大奖！返分 +${res.totalWin}（净赚 ${res.netWin >= 0 ? '+' : ''}${res.netWin} 分）`, 'win');
+      } else if (res.totalWin > 0) {
+        Sfx.win();
+        setRoundMsg(`恭喜命中！返分 +${res.totalWin} 分（净输赢 ${res.netWin >= 0 ? '+' : ''}${res.netWin} 分）`, 'win');
+      } else {
+        Sfx.lose();
+        setRoundMsg(`本局已结算（落点：${res.bonusLabel || res.landingName}，未中奖）`, 'lose');
+      }
+
+      updateHeaderUi();
+      if (S.activeTab === 'settle') renderSettlement();
+      else await loadLeaderboard();
+    } catch (e) {
+      setRoundMsg('开奖通信异常：' + (e.message || e), 'err');
+      showToast(e.message || '通信异常', true);
+    } finally {
+      S.spinning = false;
+      updateBetUi();
+    }
+  }
+
+  // === 事件绑定 ===
+  document.getElementById('titleBar').addEventListener('mousedown', e => {
+    if (e.target.closest('button')) return;
+    bridgeCall('drag_overlay').catch(() => {});
+  });
+  const closeOverlay = () => bridgeCall('close_overlay').catch(() => {});
+  document.getElementById('btnTopClose').onclick = closeOverlay;
+  document.getElementById('btnClose').onclick = closeOverlay;
+  document.getElementById('btnRefresh').onclick = () => { loadState(); showToast('已刷新实时点券余额与榜单'); };
+  document.getElementById('btnMute').onclick = () => { Sfx.toggleMute(); updateHeaderUi(); };
+  document.getElementById('selChar').onchange = e => { S.characterName = e.target.value; loadState(); };
+
+  document.getElementById('btnClear').onclick = () => {
+    if (S.spinning) return;
+    S.bets = {};
+    updateBetUi();
+  };
+  document.getElementById('btnRepeat').onclick = () => {
+    if (S.spinning) return;
+    if (!S.lastBets || Object.values(S.lastBets).every(v => !v)) return showToast('暂无上局押注记录', true);
+    S.bets = { ...S.lastBets };
+    Sfx.coin();
+    updateBetUi();
+  };
+  document.getElementById('btnSkip').onclick = () => {
+    S.skipAnim = !S.skipAnim;
+    localStorage.setItem('dnf95_fruit_skip', S.skipAnim ? '1' : '0');
+    updateHeaderUi();
+  };
+  document.getElementById('btnStart').onclick = doSpin;
+
+  // 右侧 Tab 切换
+  document.querySelectorAll('#tabSettle, #tabRank').forEach(btn => {
+    btn.onclick = () => {
+      S.activeTab = btn.dataset.tab;
+      document.getElementById('tabSettle').classList.toggle('active', S.activeTab === 'settle');
+      document.getElementById('tabRank').classList.toggle('active', S.activeTab === 'rank');
+      document.getElementById('rankControls').style.display = S.activeTab === 'rank' ? '' : 'none';
+      if (S.activeTab === 'settle') renderSettlement();
+      else loadLeaderboard();
+    };
+  });
+  document.querySelectorAll('[data-period]').forEach(btn => {
+    btn.onclick = () => {
+      S.rankPeriod = btn.dataset.period;
+      document.querySelectorAll('[data-period]').forEach(x => x.classList.toggle('active', x.dataset.period === S.rankPeriod));
+      loadLeaderboard();
+    };
+  });
+  document.querySelectorAll('[data-mode]').forEach(btn => {
+    btn.onclick = () => {
+      S.rankMode = btn.dataset.mode;
+      document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('active', x.dataset.mode === S.rankMode));
+      loadLeaderboard();
+    };
+  });
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeOverlay();
+    else if (e.key === ' ' || e.key === 'Enter') {
+      if (!S.spinning && totalBet() > 0) { e.preventDefault(); doSpin(); }
+    }
+  });
+
+  // 暴露测试钩子供离线截图验收
+  window.__fruitTest = {
+    betSample: () => { adjustBet('apple', 5); adjustBet('orange', 5); adjustBet('seven', 2); adjustBet('bar', 1); },
+    spinNow: () => doSpin(),
+    openSettle: () => document.getElementById('tabSettle').click(),
+    openRank: () => document.getElementById('tabRank').click(),
+    setSkip: v => { S.skipAnim = !!v; updateHeaderUi(); }
+  };
+
+  updateHeaderUi();
+  loadState();
+})();
+</script>
+</body>
+</html>

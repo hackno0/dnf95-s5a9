@@ -15,6 +15,7 @@ window.GM_SETTINGS_PANELS = [
   { id: 'raid_rules', label: '团本规则', tier: 'live', badge: '实时热生效' },
   { id: 'inherit', label: '装备继承', tier: 'live', badge: '实时热生效' },
   { id: 'privilege', label: '特权卡', tier: 'live', badge: '实时热生效' },
+  { id: 'fruit_machine', label: '幸运水果机', tier: 'live', badge: '实时热生效' },
   { id: 'wipe', label: '全服删档', tier: 'live', badge: '高危维护' }
 ];
 
@@ -1459,7 +1460,135 @@ async function renderSingleSettingsPanel(pane, sub, stab, gm) {
     return;
   }
 
-  // ==================== 16. 全服删档 ====================
+  // ==================== 16. 幸运水果机（游戏内实时点券结算 + 爆率与流水管控） ====================
+  if (sub === 'fruit_machine') {
+    const ov = await gm.api('/api/admin/fruit/overview?limit=40');
+    if (!ov || !ov.ok) {
+      pane.innerHTML = `<div class="warn-banner">读取水果机数据失败：${gm.esc(ov?.error || '服务端不可达')}</div>`;
+      return;
+    }
+    const fc = ov.config || {};
+    const st = ov.stats || {};
+    const spins = ov.recentSpins || [];
+    const presetLabels = { conservative: '保守抽水 (~85%)', standard: '标准娱乐 (~93.4%)', generous: '公平爽玩 (~100%)', welfare: '活动放水 (~110%)', custom: '自定义权重' };
+    pane.innerHTML = `
+      <div class="card-head">
+        <div>
+          <div class="card-title">幸运水果机 · 游戏内点券娱乐配置 <span class="badge live">实时热生效</span></div>
+          <div class="card-hint">玩家在游戏边缘点击悬浮「水果机」图标即可居中弹出；所有押注扣点券与返奖均由服务端原子校验与实时结算。</div>
+        </div>
+        <span class="card-hint mono">rev ${ov.revision} · 理论返奖率 <strong style="color:var(--emerald);">${ov.theoreticalRtp}%</strong></span>
+      </div>
+
+      <div class="kpi-strip" style="margin-bottom:14px;">
+        <div class="kpi-card"><div class="kpi-label">今日局数 / 总局数</div><div class="kpi-val">${st.todaySpins || 0} <span style="font-size:12px;color:var(--muted);">/ ${st.totalSpins || 0}</span></div></div>
+        <div class="kpi-card"><div class="kpi-label">今日押注 / 返分(积分)</div><div class="kpi-val">${(st.todayBetPoints || 0).toLocaleString()} <span style="font-size:12px;color:var(--muted);">/ ${(st.todayWinPoints || 0).toLocaleString()}</span></div></div>
+        <div class="kpi-card"><div class="kpi-label">今日净回收(点券)</div><div class="kpi-val" style="color:${(st.todayCeraNet || 0) >= 0 ? 'var(--emerald)' : 'var(--rose)'};">${(st.todayCeraNet || 0) >= 0 ? '+' : ''}${(st.todayCeraNet || 0).toLocaleString()}</div></div>
+        <div class="kpi-card"><div class="kpi-label">累计净回收(点券)</div><div class="kpi-val" style="color:${(st.totalCeraNet || 0) >= 0 ? 'var(--emerald)' : 'var(--rose)'};">${(st.totalCeraNet || 0) >= 0 ? '+' : ''}${(st.totalCeraNet || 0).toLocaleString()}</div></div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-info"><div class="setting-title">开放游戏内幸运水果机</div><div class="setting-desc">关闭后玩家端悬浮入口自动隐藏且服务端拒绝押注。</div></div>
+        <label class="switch"><input id="swFruitEnabled" type="checkbox" ${fc.enabled !== false ? 'checked' : ''} /><span class="slider"></span></label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-info"><div class="setting-title">大奖全服世界频道播报</div><div class="setting-desc">玩家命中高倍图标或幸运追奖大奖时，自动通过世界公告播报并写入水果机底部大奖跑马灯。</div></div>
+        <label class="switch"><input id="swFruitBroadcast" type="checkbox" ${fc.broadcastToGame !== false ? 'checked' : ''} /><span class="slider"></span></label>
+      </div>
+
+      <div class="grid-3" style="margin-top:12px;">
+        <div class="field"><label class="field-label">兑换比例（1 积分 = N 点券）</label><input id="inpFruitRate" type="number" min="1" max="1000000" value="${fc.ceraPerPoint ?? 100}" /></div>
+        <div class="field"><label class="field-label">单账号每日次数上限（0=不限）</label><input id="inpFruitLimit" type="number" min="0" max="100000" value="${fc.dailyLimit ?? 0}" /></div>
+        <div class="field"><label class="field-label">爆率 / 返奖率预设</label>
+          <select id="selFruitPreset">
+            ${Object.entries(presetLabels).map(([k, lbl]) => `<option value="${k}" ${(fc.preset || 'standard') === k ? 'selected' : ''}>${lbl}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label class="field-label">单图标押注上限（积分）</label><input id="inpFruitMaxSym" type="number" min="1" max="9999" value="${fc.maxBetPerSymbol ?? 99}" /></div>
+        <div class="field"><label class="field-label">单局总押注上限（积分）</label><input id="inpFruitMaxTot" type="number" min="1" max="50000" value="${fc.maxTotalBet ?? 500}" /></div>
+        <div class="field"><label class="field-label">大奖播报阈值（倍率 ≥ / 返分 ≥）</label>
+          <div style="display:flex;gap:6px;">
+            <input id="inpFruitJpMult" type="number" min="5" max="500" value="${fc.jackpotMinMultiplier ?? 30}" title="最低倍率" />
+            <input id="inpFruitJpPts" type="number" min="10" max="1000000" value="${fc.jackpotMinPoints ?? 300}" title="最低返分积分" />
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-xs btn-danger" id="btnFruitResetToday">清空今日榜单</button>
+          <button class="btn btn-xs btn-danger" id="btnFruitResetWeek">清空本周榜单</button>
+          <button class="btn btn-xs btn-danger" id="btnFruitResetAll">清空全部流水</button>
+        </div>
+        <button class="btn btn-primary" id="btnSaveFruitCfg">保存水果机配置</button>
+      </div>
+
+      <div class="card-head" style="margin-top:18px;"><div class="card-title">最近游戏流水（最新 40 局）</div></div>
+      <div class="table-wrap" style="max-height:260px;">
+        <table>
+          <thead><tr><th>时间</th><th>账号 / 角色</th><th>押注(分)</th><th>返分(分)</th><th>净输赢</th><th>开奖结果</th></tr></thead>
+          <tbody>
+            ${spins.length === 0 ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:18px;">暂无游玩流水</td></tr>` :
+              spins.map(s => {
+                const tile = (ov.board || [])[s.landingIndex];
+                const resLbl = s.bonusLabel ? `GOOD LUCK · ${s.bonusLabel}` : (tile ? `${tile.name} ×${tile.multiplier}` : `#${s.landingIndex}`);
+                return `<tr>
+                  <td class="mono" style="font-size:11px;">${gm.fmtTime(s.utc)}</td>
+                  <td><span class="mono">${gm.esc(s.account)}</span> / <strong>${gm.esc(s.characterName)}</strong></td>
+                  <td class="mono">${s.totalBet}</td>
+                  <td class="mono" style="color:${s.totalWin > 0 ? 'var(--amber)' : 'var(--muted)'};">${s.totalWin}</td>
+                  <td class="mono" style="color:${s.netWin >= 0 ? 'var(--emerald)' : 'var(--rose)'};">${s.netWin >= 0 ? '+' : ''}${s.netWin}</td>
+                  <td>${s.isJackpot ? '<span class="badge warn">大奖</span> ' : ''}${gm.esc(resLbl)}</td>
+                </tr>`;
+              }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    document.getElementById('btnSaveFruitCfg').onclick = async () => {
+      const chosenPreset = document.getElementById('selFruitPreset').value;
+      const payload = {
+        expectedRevision: ov.revision,
+        applyPreset: chosenPreset !== 'custom' && chosenPreset !== fc.preset ? chosenPreset : null,
+        config: {
+          ...fc,
+          enabled: document.getElementById('swFruitEnabled').checked,
+          broadcastToGame: document.getElementById('swFruitBroadcast').checked,
+          ceraPerPoint: Math.max(1, Number(document.getElementById('inpFruitRate').value) || 100),
+          dailyLimit: Math.max(0, Number(document.getElementById('inpFruitLimit').value) || 0),
+          maxBetPerSymbol: Math.max(1, Number(document.getElementById('inpFruitMaxSym').value) || 99),
+          maxTotalBet: Math.max(1, Number(document.getElementById('inpFruitMaxTot').value) || 500),
+          jackpotMinMultiplier: Math.max(5, Number(document.getElementById('inpFruitJpMult').value) || 30),
+          jackpotMinPoints: Math.max(10, Number(document.getElementById('inpFruitJpPts').value) || 300),
+          preset: chosenPreset
+        }
+      };
+      const r = await gm.api('/api/admin/fruit/config', { method: 'POST', body: JSON.stringify(payload) });
+      if (r?.ok) {
+        gm.toast(`水果机配置已保存（rev ${r.revision} · 理论 RTP ${r.theoreticalRtp}%）`, true);
+        renderSingleSettingsPanel(pane, sub, stab, gm);
+      } else {
+        gm.toast(r?.error || '保存失败', false);
+      }
+    };
+    const bindReset = (btnId, scope, label) => {
+      document.getElementById(btnId).onclick = async () => {
+        if (!confirm(`确认${label}？此操作不可撤销。`)) return;
+        const r = await gm.api('/api/admin/fruit/reset-board', { method: 'POST', body: JSON.stringify({ scope }) });
+        if (r?.ok) {
+          gm.toast(`已清空 ${r.deleted} 条记录`, true);
+          renderSingleSettingsPanel(pane, sub, stab, gm);
+        }
+      };
+    };
+    bindReset('btnFruitResetToday', 'today', '清空今日水果机榜单');
+    bindReset('btnFruitResetWeek', 'week', '清空本周水果机榜单');
+    bindReset('btnFruitResetAll', 'all', '清空全部水果机流水与排行榜');
+    return;
+  }
+
+  // ==================== 17. 全服删档 ====================
   if (sub === 'wipe') {
     pane.innerHTML = `
       <div class="card-head"><div class="card-title" style="color:var(--rose);">全服删档（高危维护操作）</div></div>
