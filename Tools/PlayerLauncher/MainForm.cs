@@ -51,31 +51,16 @@ public sealed class MainForm : Form
 
     private readonly byte[] embeddedHtmlBytes;
     private readonly byte[] embeddedHeroBytes;
-    private readonly byte[] embeddedFruitHtmlBytes;
-    private readonly FruitMachineOverlayController fruitOverlay;
     private readonly string? previewOutputDir;
-    private readonly string? previewFruitDir;
-    private readonly string? autoLoginAcct;
-    private readonly string? autoLoginPwd;
 
-    public MainForm(string? previewOutputDir = null, string? previewFruitDir = null, string? urlOverride = null, string? autoLoginAcct = null, string? autoLoginPwd = null)
+    public MainForm(string? previewOutputDir = null, string? urlOverride = null)
     {
         this.previewOutputDir = previewOutputDir;
-        this.previewFruitDir = previewFruitDir;
-        this.autoLoginAcct = autoLoginAcct;
-        this.autoLoginPwd = autoLoginPwd;
         cfg = LauncherConfig.Load();
         if (!string.IsNullOrWhiteSpace(urlOverride))
             cfg.ControlCenterUrl = urlOverride.Trim();
         embeddedHtmlBytes = LoadEmbeddedResource("PlayerLauncher.Assets.launcher.html");
         embeddedHeroBytes = LoadEmbeddedResource("PlayerLauncher.Assets.hero_bg.jpg");
-        embeddedFruitHtmlBytes = LoadEmbeddedResource("PlayerLauncher.Assets.fruit_machine.html");
-        fruitOverlay = new FruitMachineOverlayController(
-            () => cfg.ControlCenterUrl,
-            () => (loggedAccount, loggedPlayerToken),
-            sync.Api,
-            embeddedFruitHtmlBytes,
-            FindWebView2LoaderDirectory);
         RefreshCustomBackgroundList();
 
         Text = "DNF · 95轮回 | 游戏启动器";
@@ -94,40 +79,13 @@ public sealed class MainForm : Form
         hotkeyFocusTimer.Start();
 
         HandleCreated += (_, _) => ApplyWindowRoundedCorners();
-        Shown += async (_, _) =>
-        {
-            if (!string.IsNullOrWhiteSpace(previewFruitDir))
-            {
-                await RunFruitPreviewModeAsync(previewFruitDir);
-                return;
-            }
-            await InitWebViewAsync();
-        };
+        Shown += async (_, _) => await InitWebViewAsync();
         FormClosing += (_, _) =>
         {
             hotkeyFocusTimer.Stop();
             SetDragonHotkeys(false);
             updateCts?.Cancel();
-            fruitOverlay.Dispose();
         };
-    }
-
-    private async Task RunFruitPreviewModeAsync(string outDir)
-    {
-        try
-        {
-            Opacity = 0;
-            ShowInTaskbar = false;
-            if (!string.IsNullOrWhiteSpace(autoLoginAcct) && !string.IsNullOrWhiteSpace(autoLoginPwd))
-                await ExecuteLoginCoreAsync(autoLoginAcct, autoLoginPwd, rememberPwd: false);
-            fruitOverlay.OpenStandaloneForPreview(outDir);
-        }
-        catch (Exception ex)
-        {
-            Directory.CreateDirectory(outDir);
-            File.WriteAllText(Path.Combine(outDir, "login_error.txt"), ex.ToString());
-            Close();
-        }
     }
 
     private void ApplyWindowRoundedCorners()
@@ -438,8 +396,6 @@ public sealed class MainForm : Form
                     currentGameIp = gip;
                 if (r.TryGetProperty("channelPort", out var cpEl))
                     currentChannelPort = cpEl.GetInt32();
-                if (r.TryGetProperty("fruitMachineEnabled", out var feEl) && feEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    fruitOverlay.SetFeatureEnabled(feEl.GetBoolean());
 
                 var dict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(body) ?? [];
                 dict["latencyMs"] = JsonSerializer.SerializeToElement((int)Math.Max(1, sw.ElapsedMilliseconds));
@@ -474,14 +430,11 @@ public sealed class MainForm : Form
 
     private async Task<Dictionary<string, JsonElement>> ExecuteLoginCoreAsync(string acc, string pwd, bool rememberPwd)
     {
-        if (string.IsNullOrWhiteSpace(previewFruitDir))
-        {
-            cfg.RememberAccount = true;
-            cfg.LastAccount = acc;
-            cfg.RememberPassword = rememberPwd;
-            cfg.SetRememberedPassword(rememberPwd ? pwd : null);
-            cfg.Save();
-        }
+        cfg.RememberAccount = true;
+        cfg.LastAccount = acc;
+        cfg.RememberPassword = rememberPwd;
+        cfg.SetRememberedPassword(rememberPwd ? pwd : null);
+        cfg.Save();
 
         string url = cfg.ControlCenterUrl.TrimEnd('/') + "/api/public/login";
         using var resp = await sync.Api.PostAsJsonAsync(url, new { account = acc, password = pwd });
@@ -562,10 +515,10 @@ public sealed class MainForm : Form
 
         PushProgress(true, 98, "正在同步客户端画质配置并启动 ARAD.exe…");
         string profileId = ClientSyncService.ApplyClientSettings(cfg, currentGameIp, currentChannelPort);
-        var proc = ClientSyncService.LaunchArad(cfg, currentGameIp, currentChannelPort, loggedAccount!, loggedCredential!, profileId);
+        var proc = ClientSyncService.LaunchArad(cfg, currentGameIp, currentChannelPort, loggedAccount!, loggedCredential!, profileId, loggedPlayerToken);
         WatchGameProcessForPopOnExit(proc);
 
-        string msg = $"已启动游戏（账号 {loggedAccount}）· 游戏画面边缘已挂载「水果机」图标 · 龙袍 Alt+1/2/3 生效中";
+        string msg = $"已启动游戏（账号 {loggedAccount}）· 游戏内嵌「水果机」图标位于疲劳值上方活动栏 · 龙袍 Alt+1/2/3 生效中";
         PushProgress(false, 100, msg);
         return new { ok = true, message = msg, login = loginDict };
     }

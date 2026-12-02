@@ -186,8 +186,8 @@ public sealed class ClientSyncService
         return (updated, skipped);
     }
 
-    // 直接启动 ARAD.exe（严格遵循 95JP 2.2.7 16 段 '?' CLI 格式与 95JP.dll 会话环境变量合同）
-    public static Process LaunchArad(LauncherConfig cfg, string gameIp, int channelPort, string account, string md5Credential, string profileIdentity)
+    // 直接启动 ARAD.exe（严格遵循 95JP 2.2.7 16 段 '?' CLI 格式、95JP.dll 会话环境变量及游戏内嵌水果机会话令牌）
+    public static Process LaunchArad(LauncherConfig cfg, string gameIp, int channelPort, string account, string md5Credential, string profileIdentity, string? playerToken = null)
     {
         string aradPath = Path.Combine(cfg.ClientDirectory, "ARAD.exe");
         if (!File.Exists(aradPath))
@@ -211,6 +211,11 @@ public sealed class ClientSyncService
             psi.Environment["S5A9_DISPLAY_PROFILE_IDENTITY"] = profileIdentity;
         psi.Environment["S5A9_DISPLAY_WORLD_ENDPOINT"] = $"http://{gameIp}:{cfg.DisplayCompatPort}/client/displaycompat-world";
         psi.Environment["S5A9_DXVK_ENABLED"] = "0";
+        // 供游戏进程内 version.dll 原生《幸运水果机》自动同步账号与在线点券（零外部窗口）
+        psi.Environment["S5A9_OPS_URL"] = cfg.ControlCenterUrl.TrimEnd('/');
+        psi.Environment["S5A9_PLAYER_ACCOUNT"] = account;
+        if (!string.IsNullOrWhiteSpace(playerToken))
+            psi.Environment["S5A9_PLAYER_TOKEN"] = playerToken;
         return Process.Start(psi) ?? throw new IOException("启动 ARAD.exe 失败");
     }
 
