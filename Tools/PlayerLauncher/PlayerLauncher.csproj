@@ -7,7 +7,16 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyName>DNF95Launcher</AssemblyName>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3240.44" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\launcher.html" LogicalName="PlayerLauncher.Assets.launcher.html" />
+    <EmbeddedResource Include="Assets\hero_bg.jpg" LogicalName="PlayerLauncher.Assets.hero_bg.jpg" />
+  </ItemGroup>
   <ItemGroup Condition="'$(DefaultControlCenterUrl)' != ''">
     <AssemblyMetadata Include="DefaultControlCenterUrl" Value="$(DefaultControlCenterUrl)" />
   </ItemGroup>

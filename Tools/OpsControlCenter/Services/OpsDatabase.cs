@@ -44,7 +44,7 @@ public sealed record BanRow(
 public sealed record PrivilegeAccountRow(string Account, long GrantedAt, long? ExpiresAt, string Note);
 
 public sealed record AbyssRankingRow(
-    int Rank, string WeekKey, int CharacterId, string CharacterName, string Account, int Epics, int CeraRewarded, string LastItemName, long UpdatedAt);
+    int Rank, string WeekKey, int CharacterId, string CharacterName, string Account, int Epics, int CeraRewarded, string LastItemName, long UpdatedAt, int Runs = 0, double AverageDrop = 0);
 
 public sealed record AuditLogRow(long Id, long Utc, string Operator, string Action, string Target, string Detail, bool Ok);
 
@@ -297,6 +297,15 @@ public sealed class OpsDatabase
                 using var alter = conn.CreateCommand();
                 alter.CommandText = "ALTER TABLE cdk_campaigns ADD COLUMN privilege_days INTEGER NOT NULL DEFAULT 0";
                 alter.ExecuteNonQuery();
+            }
+            catch (SqliteException) { /* 列已存在 */ }
+
+            // 兼容旧库平滑迁移：为 abyss_ranking_totals 补齐 runs 列（深渊次数）
+            try
+            {
+                using var alterRuns = conn.CreateCommand();
+                alterRuns.CommandText = "ALTER TABLE abyss_ranking_totals ADD COLUMN runs INTEGER NOT NULL DEFAULT 0";
+                alterRuns.ExecuteNonQuery();
             }
             catch (SqliteException) { /* 列已存在 */ }
 
@@ -1157,16 +1166,19 @@ public sealed class OpsDatabase
             using var conn = Open();
             using var tx = conn.BeginTransaction();
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var seenRun = new HashSet<(string Week, int CharId)>();
             foreach (var it in items)
             {
+                int runInc = seenRun.Add((it.Week, it.CharId)) ? 1 : 0;
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText = """
-                    INSERT INTO abyss_ranking_totals(week_key,character_id,character_name,account,epics,cera_rewarded,last_item_name,updated_at)
-                    VALUES($w,$cid,$cn,$a,1,$cera,$item,$now)
+                    INSERT INTO abyss_ranking_totals(week_key,character_id,character_name,account,epics,runs,cera_rewarded,last_item_name,updated_at)
+                    VALUES($w,$cid,$cn,$a,1,$run,$cera,$item,$now)
                     ON CONFLICT(week_key,character_id) DO UPDATE SET
                         character_name=excluded.character_name,
                         epics=epics+1,
+                        runs=runs+$run,
                         cera_rewarded=cera_rewarded+excluded.cera_rewarded,
                         last_item_name=excluded.last_item_name,
                         updated_at=excluded.updated_at
@@ -1175,6 +1187,7 @@ public sealed class OpsDatabase
                 cmd.Parameters.AddWithValue("$cid", it.CharId);
                 cmd.Parameters.AddWithValue("$cn", it.CharName);
                 cmd.Parameters.AddWithValue("$a", it.Account);
+                cmd.Parameters.AddWithValue("$run", runInc);
                 cmd.Parameters.AddWithValue("$cera", it.Cera);
                 cmd.Parameters.AddWithValue("$item", it.ItemName);
                 cmd.Parameters.AddWithValue("$now", now);
@@ -1191,7 +1204,8 @@ public sealed class OpsDatabase
         string wk = string.IsNullOrWhiteSpace(weekKey) ? CurrentIsoWeekUtc8() : weekKey.Trim();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT week_key,character_id,character_name,account,epics,cera_rewarded,last_item_name,updated_at
+            SELECT week_key,character_id,character_name,account,epics,cera_rewarded,last_item_name,updated_at,
+                   CASE WHEN runs > 0 THEN runs ELSE epics END AS effective_runs
             FROM abyss_ranking_totals WHERE week_key=$w
             ORDER BY epics DESC, updated_at ASC LIMIT $lim
             """;
@@ -1201,8 +1215,32 @@ public sealed class OpsDatabase
         var list = new List<AbyssRankingRow>();
         int rank = 0;
         while (r.Read())
-            list.Add(new(++rank, r.GetString(0), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetInt32(5), r.GetString(6), r.GetInt64(7)));
+        {
+            int epics = r.GetInt32(4);
+            int runs = Math.Max(1, r.GetInt32(8));
+            double avg = Math.Round((double)epics / runs, 2);
+            list.Add(new(++rank, r.GetString(0), r.GetInt32(1), r.GetString(2), r.GetString(3), epics, r.GetInt32(5), r.GetString(6), r.GetInt64(7), runs, avg));
+        }
         return list;
+    }
+
+    public static (string Start, string End) GetWeekRangeUtc8(string weekKey)
+    {
+        try
+        {
+            var parts = weekKey.Split("-W", StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 2 && int.TryParse(parts[0], out int y) && int.TryParse(parts[1], out int w))
+            {
+                DateTime mon = System.Globalization.ISOWeek.ToDateTime(y, w, DayOfWeek.Monday);
+                DateTime nextMon = mon.AddDays(7);
+                return (mon.ToString("yyyy.MM.dd 00:00"), nextMon.ToString("yyyy.MM.dd 00:00"));
+            }
+        }
+        catch { }
+        var bj = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).Date;
+        int diff = ((int)bj.DayOfWeek + 6) % 7;
+        DateTime curMon = bj.AddDays(-diff);
+        return (curMon.ToString("yyyy.MM.dd 00:00"), curMon.AddDays(7).ToString("yyyy.MM.dd 00:00"));
     }
 
     public List<string> ListAbyssWeeks()

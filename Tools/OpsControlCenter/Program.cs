@@ -618,6 +618,18 @@ app.MapGet("/api/public/server-info", async (DfoGmProxy proxy, UpdateManifestSer
         }
         catch { }
     }
+    bool dragonRobeEnabled = true;
+    if (reachable)
+    {
+        using var rulesDoc = await proxy.GetJsonAsync("/api/configurations/ops-rules", ct);
+        if (rulesDoc is not null && rulesDoc.RootElement.TryGetProperty("data", out var rd) &&
+            rd.TryGetProperty("configuration", out var rc) &&
+            rc.TryGetProperty("serverSettings", out var ss) &&
+            ss.TryGetProperty("dragonRobeEffectsEnabled", out var dre))
+        {
+            dragonRobeEnabled = dre.GetBoolean();
+        }
+    }
     var policy = db.GetRegisterPolicy();
     return Results.Json(new
     {
@@ -627,11 +639,13 @@ app.MapGet("/api/public/server-info", async (DfoGmProxy proxy, UpdateManifestSer
         onlinePlayers = online,
         gameIp = options.PublicGameIp,
         channelPort = options.ChannelPort,
+        dragonRobeEffectsEnabled = dragonRobeEnabled,
+        serverTime = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm"),
         registrationMode = policy.Mode,
         registerBonus = new { enabled = policy.BonusEnabled, points = policy.BonusPoints, currency = policy.BonusCurrency },
         clientVersion = options.ClientVersion,
         updateFileCount = upd.Current.Files.Length,
-        notices = db.ListNotices().Take(10)
+        notices = db.ListNotices().Take(12)
     });
 });
 
@@ -835,6 +849,33 @@ async Task<(bool Ok, string Message)> ExecuteClaimPrivilegeCoreAsync(string acct
     return (true, $"特权每日福利已发往【{chName}】：金币 {dailyGold:N0} + 点券 {dailyCera:N0}{(dailyTokens > 0 ? $" + 代币券 {dailyTokens:N0}" : "")} + {dailyItems.Count} 项道具！");
 }
 
+app.MapPost("/api/public/characters", async (HttpContext ctx, PublicAccountReq req, DfoGmProxy proxy, CancellationToken ct) =>
+{
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    if (!accountRegex.IsMatch(acct))
+        return Results.Json(new { ok = false, error = "账号格式无效" }, statusCode: 400);
+    if (!ValidatePlayerToken(ctx, acct))
+        return Results.Json(new { ok = false, error = "登录态已过期，请先重新登录账号" }, statusCode: 401);
+
+    var chars = new List<string>();
+    using var charDoc = await proxy.GetJsonAsync($"/api/accounts/{Uri.EscapeDataString(acct)}/characters", ct);
+    if (charDoc is not null && charDoc.RootElement.ValueKind == JsonValueKind.Array)
+    {
+        foreach (var ch in charDoc.RootElement.EnumerateArray())
+            if (ch.TryGetProperty("name", out var n) && n.GetString() is { } cn) chars.Add(cn);
+    }
+    var bonus = db.GetRegisterBonus(acct);
+    return Results.Json(new
+    {
+        ok = true,
+        account = acct,
+        characters = chars,
+        hasPrivilegeCard = db.HasActivePrivilegeCard(acct),
+        privilegeClaimedToday = db.HasClaimedPrivilegeToday(acct),
+        registerBonus = bonus is { } b ? new { status = b.Status, points = b.Points, currency = b.Currency } : null
+    });
+});
+
 app.MapPost("/api/public/redeem", async (HttpContext ctx, PublicRedeemReq req, DfoGmProxy proxy, ActivitySchedulerService sched, CancellationToken ct) =>
 {
     string acct = (req.Account ?? "").Trim().ToLowerInvariant();
@@ -847,6 +888,60 @@ app.MapPost("/api/public/redeem", async (HttpContext ctx, PublicRedeemReq req, D
 
     var (ok, msg) = await ExecuteRedeemCdkCoreAsync(acct, chName, code, proxy, sched, ct);
     return Results.Json(ok ? new { ok = true, message = msg } : new { ok = false, error = msg }, statusCode: ok ? 200 : 400);
+});
+
+app.MapPost("/api/public/redeem-batch", async (HttpContext ctx, PublicBatchRedeemReq req, DfoGmProxy proxy, ActivitySchedulerService sched, CancellationToken ct) =>
+{
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    string chName = (req.CharacterName ?? "").Trim();
+    if (!accountRegex.IsMatch(acct) || string.IsNullOrWhiteSpace(chName))
+        return Results.Json(new { ok = false, error = "请先登录账号并选择投放角色" }, statusCode: 400);
+    if (!ValidatePlayerToken(ctx, acct))
+        return Results.Json(new { ok = false, error = "请先重新登录验证账号身份" }, statusCode: 401);
+
+    static string NormalizeFullWidth(string s)
+    {
+        var chars = s.ToCharArray();
+        for (int i = 0; i < chars.Length; i++)
+        {
+            if (chars[i] == '\u3000') chars[i] = ' ';
+            else if (chars[i] is >= '\uFF01' and <= '\uFF5E') chars[i] = (char)(chars[i] - 0xFEE0);
+        }
+        return new string(chars).Trim();
+    }
+
+    var rawLines = (req.CodesText ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    var uniqueCodes = new List<string>();
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+    foreach (string raw in rawLines)
+    {
+        string line = NormalizeFullWidth(raw);
+        if (string.IsNullOrWhiteSpace(line)) continue;
+        // 支持 "名称: CODE" / "CDK：CODE" / "[标签] CODE" 格式提取末段有效码；纯口令码整行保留
+        int colonIdx = line.LastIndexOf(':');
+        if (colonIdx > 0 && colonIdx < line.Length - 1)
+        {
+            string after = line[(colonIdx + 1)..].Trim();
+            if (after.Length >= 2) line = after;
+        }
+        if (seen.Add(line))
+        {
+            uniqueCodes.Add(line);
+            if (uniqueCodes.Count >= 500) break;
+        }
+    }
+    if (uniqueCodes.Count == 0)
+        return Results.Json(new { ok = false, error = "请输入至少一条有效 CDK 或口令码" }, statusCode: 400);
+
+    var results = new List<object>(uniqueCodes.Count);
+    int succeeded = 0, failed = 0;
+    foreach (string code in uniqueCodes)
+    {
+        var (ok, msg) = await ExecuteRedeemCdkCoreAsync(acct, chName, code, proxy, sched, ct);
+        if (ok) succeeded++; else failed++;
+        results.Add(new { code, ok, message = msg });
+    }
+    return Results.Json(new { ok = succeeded > 0, total = uniqueCodes.Count, succeeded, failed, results });
 });
 
 app.MapPost("/api/public/register-bonus/claim", async (HttpContext ctx, PublicClaimReq req, DfoGmProxy proxy, CancellationToken ct) =>
@@ -949,7 +1044,55 @@ app.MapPost("/api/internal/player-command", async (HttpContext ctx, InternalPlay
 });
 
 app.MapGet("/api/public/abyss-ranking", (string? week) =>
-    Results.Json(new { ok = true, weeks = db.ListAbyssWeeks(), week = week ?? OpsDatabase.CurrentIsoWeekUtc8(), rows = db.QueryAbyssRanking(week, 50) }));
+{
+    string wk = string.IsNullOrWhiteSpace(week) ? OpsDatabase.CurrentIsoWeekUtc8() : week.Trim();
+    var rows = db.QueryAbyssRanking(wk, 100);
+    var (periodStart, periodEnd) = OpsDatabase.GetWeekRangeUtc8(wk);
+
+    static string MaskAccount(string acct)
+    {
+        if (string.IsNullOrEmpty(acct)) return "***";
+        if (acct.Length <= 5) return acct[..Math.Min(2, acct.Length)] + "...";
+        return acct[..5] + "...";
+    }
+
+    static object[] ToBoard(IEnumerable<AbyssRankingRow> seq) =>
+        seq.Take(20).Select((r, idx) => (object)new
+        {
+            rank = idx + 1,
+            characterName = r.CharacterName,
+            accountMasked = MaskAccount(r.Account),
+            runs = r.Runs,
+            epics = r.Epics,
+            averageDrop = r.AverageDrop,
+            ceraRewarded = r.CeraRewarded,
+            lastItemName = r.LastItemName
+        }).ToArray();
+
+    var grindBoard = ToBoard(rows.OrderByDescending(r => r.Runs).ThenByDescending(r => r.Epics).ThenBy(r => r.UpdatedAt));
+    var luckyBoard = ToBoard(rows.OrderByDescending(r => r.AverageDrop).ThenByDescending(r => r.Epics).ThenBy(r => r.UpdatedAt));
+    var unluckyBoard = ToBoard(rows.OrderBy(r => r.AverageDrop).ThenByDescending(r => r.Runs).ThenBy(r => r.UpdatedAt));
+
+    return Results.Json(new
+    {
+        ok = true,
+        weeks = db.ListAbyssWeeks(),
+        week = wk,
+        periodStart,
+        periodEnd,
+        syncHint = "统计中 · 实时增量同步",
+        rows,
+        grindBoard,
+        luckyBoard,
+        unluckyBoard,
+        rewardsInfo = new
+        {
+            grind = "【肝帝榜每周奖励】按角色深渊次数从高到低排名，每周一 06:00 结算后由 GM 发放深渊通行证与点券大礼包。",
+            lucky = "【欧皇榜每周奖励】按平均史诗掉落（史诗件数 ÷ 深渊次数）从高到低排名，每周结算发放欧皇专属奖励。",
+            unlucky = "【大黑蛋子榜每周奖励】按平均史诗掉落从低到高排名，慰问非酋勇士发放保底福利与疲劳秘药。"
+        }
+    });
+});
 
 app.MapGet("/api/public/update/manifest", (UpdateManifestService upd) => Results.Json(upd.Current, OpsControlOptions.Json));
 
@@ -978,7 +1121,9 @@ public sealed record GrantPrivilegeReq(string? Account, int? Days, string? Note)
 public sealed record RevokePrivilegeReq(string? Account);
 public sealed record PublicRegisterReq(string? Account, string? Password, string? InviteCode);
 public sealed record PublicLoginReq(string? Account, string? Password);
+public sealed record PublicAccountReq(string? Account);
 public sealed record PublicRedeemReq(string? Account, string? CharacterName, string? Code);
+public sealed record PublicBatchRedeemReq(string? Account, string? CharacterName, string? CodesText);
 public sealed record PublicClaimReq(string? Account, string? CharacterName);
 public sealed record PublicDragonActionReq(string? Account, string? Action);
 public sealed record InternalPlayerCmdReq(string? Account, string? CharacterName, string? Command);

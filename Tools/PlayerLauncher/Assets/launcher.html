@@ -1,0 +1,2172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DNF · 95轮回 | 游戏启动器</title>
+<style>
+  :root {
+    --bg: #080b11;
+    --glass: rgba(14, 17, 25, 0.78);
+    --glass-strong: rgba(13, 16, 23, 0.90);
+    --glass-card: rgba(20, 23, 31, 0.84);
+    --glass-input: rgba(10, 13, 19, 0.88);
+    --border: rgba(255, 255, 255, 0.085);
+    --border-gold: rgba(218, 177, 98, 0.34);
+    --gold-light: #f6dfaa;
+    --gold: #d9b066;
+    --gold-deep: #b88b3f;
+    --text: #eef2f8;
+    --text-sub: #a3aec2;
+    --text-muted: #707b91;
+    --green: #3ddc84;
+    --amber: #f5b942;
+    --red: #ef4444;
+    --red-btn: #8f2424;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Custom thin scrollbars */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(217, 176, 102, 0.28); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(217, 176, 102, 0.5); }
+
+  /* App frame & layered background */
+  .app {
+    position: relative;
+    width: 100vw; height: 100vh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .bg-layer {
+    position: absolute;
+    inset: 0;
+    background-image: url("https://launcher.local/hero.jpg");
+    background-size: cover;
+    background-position: center center;
+    transition: background-image 0.6s ease, filter 0.35s ease, transform 0.35s ease;
+    z-index: 0;
+  }
+
+  .bg-vignette {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(90deg, rgba(7, 9, 14, 0.88) 0%, rgba(8, 11, 18, 0.42) 32%, rgba(8, 11, 18, 0.16) 62%, rgba(8, 11, 18, 0.72) 100%),
+      linear-gradient(180deg, rgba(7, 9, 14, 0.58) 0%, rgba(7, 9, 14, 0.08) 28%, rgba(7, 9, 14, 0.35) 75%, rgba(7, 9, 14, 0.88) 100%);
+    z-index: 1;
+    pointer-events: none;
+    transition: background 0.3s ease;
+  }
+
+  .app.page-dim .bg-vignette {
+    background: rgba(8, 10, 16, 0.78);
+  }
+
+  /* Custom Titlebar */
+  .titlebar {
+    position: relative;
+    z-index: 20;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 0 14px;
+    background: rgba(9, 11, 17, 0.78);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(12px);
+    cursor: default;
+  }
+  .titlebar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    height: 100%;
+  }
+  .tb-mark {
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    border: 1.5px solid var(--gold);
+    box-shadow: 0 0 8px rgba(217, 176, 102, 0.45);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tb-mark::after {
+    content: "";
+    width: 4px; height: 4px;
+    border-radius: 50%;
+    background: var(--gold-light);
+  }
+  .tb-brand {
+    color: var(--gold-light);
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    font-size: 12.5px;
+  }
+  .tb-sep { color: rgba(255,255,255,0.22); }
+  .tb-sub { color: var(--text-sub); font-size: 12px; }
+
+  .win-btns { display: flex; align-items: center; gap: 2px; }
+  .win-btn {
+    width: 34px; height: 26px;
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    border-radius: 4px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s, color 0.15s;
+  }
+  .win-btn:hover { background: rgba(255, 255, 255, 0.10); color: #fff; }
+  .win-btn.close:hover { background: #c53030; color: #fff; }
+
+  /* Workspace Shell */
+  .shell {
+    position: relative;
+    z-index: 10;
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+
+  /* Left Navigation Rail */
+  .sidebar {
+    width: 174px;
+    flex-shrink: 0;
+    background: rgba(10, 13, 20, 0.84);
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+    backdrop-filter: blur(18px);
+    display: flex;
+    flex-direction: column;
+    padding: 20px 10px 14px;
+  }
+
+  .logo-block {
+    text-align: center;
+    padding: 4px 6px 22px;
+  }
+  .logo-dnf {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 38px;
+    font-weight: 700;
+    font-style: italic;
+    line-height: 1;
+    letter-spacing: 2px;
+    background: linear-gradient(180deg, #fce8b2 0%, #d9ac59 62%, #9a6c27 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 3px 10px rgba(217, 172, 89, 0.35));
+  }
+  .logo-cn {
+    margin-top: 5px;
+    font-size: 11px;
+    letter-spacing: 3px;
+    color: #d3b274;
+    opacity: 0.92;
+  }
+
+  .nav-caption {
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 0 12px 8px;
+    letter-spacing: 0.5px;
+  }
+
+  .nav-list { display: flex; flex-direction: column; gap: 4px; }
+  .nav-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    padding: 0 14px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 13.5px;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.16s ease;
+  }
+  .nav-item svg { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.85; }
+  .nav-item:hover { background: rgba(255, 255, 255, 0.055); color: var(--text); }
+  .nav-item.active {
+    background: linear-gradient(90deg, rgba(217, 176, 102, 0.22) 0%, rgba(217, 176, 102, 0.06) 100%);
+    border-color: rgba(217, 176, 102, 0.26);
+    color: var(--gold-light);
+    font-weight: 500;
+  }
+  .nav-item.active::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 8px; bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--gold);
+    box-shadow: 0 0 8px var(--gold);
+  }
+
+  .sidebar-spacer { flex: 1; }
+  .sidebar-bottom {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .diag-link {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 34px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+  }
+  .diag-link:hover { color: var(--gold-light); background: rgba(255,255,255,0.04); }
+
+  /* Right Main Area (Pages + Footer) */
+  .main-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .pages {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .page {
+    display: none;
+    width: 100%; height: 100%;
+    padding: 20px 24px 16px;
+    overflow-y: auto;
+    animation: fadeIn 0.18s ease;
+  }
+  .page.active { display: flex; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* ================= PAGE 1: PLAY / HOME ================= */
+  .play-layout {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    gap: 22px;
+    align-items: stretch;
+  }
+  .play-hero {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 8px 4px 2px;
+  }
+  .hero-head { padding-left: 8px; }
+  .version-pill {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 99px;
+    background: rgba(14, 18, 28, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    backdrop-filter: blur(8px);
+    color: #dfe6f2;
+    font-size: 12px;
+    letter-spacing: 0.6px;
+  }
+  .hero-title {
+    margin-top: 12px;
+    font-family: "STSong", "SimSun", Georgia, serif;
+    font-size: 66px;
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: 6px;
+    background: linear-gradient(180deg, #fff3cf 0%, #e6be72 58%, #b38034 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 6px 22px rgba(0, 0, 0, 0.72));
+  }
+  .hero-en {
+    margin-top: 6px;
+    font-size: 12px;
+    letter-spacing: 4.5px;
+    color: rgba(235, 214, 168, 0.78);
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+  }
+  .hero-slogan {
+    margin-top: 12px;
+    font-size: 16px;
+    font-weight: 500;
+    letter-spacing: 1px;
+    color: #eef2fa;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
+  }
+
+  /* Server Announcement Glass Card */
+  .notice-card {
+    background: rgba(14, 17, 25, 0.74);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+    backdrop-filter: blur(18px);
+    padding: 14px 18px 10px;
+    display: flex;
+    flex-direction: column;
+    max-height: 292px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  }
+  .notice-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .notice-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #f3f6fb;
+  }
+  .notice-title::before {
+    content: "";
+    width: 3px; height: 15px;
+    border-radius: 2px;
+    background: var(--gold);
+  }
+  .link-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+    transition: color 0.15s, background 0.15s;
+  }
+  .link-btn:hover { color: var(--gold-light); background: rgba(255,255,255,0.06); }
+
+  .notice-list {
+    flex: 1;
+    overflow-y: auto;
+    margin: 4px 0;
+  }
+  .notice-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+    cursor: pointer;
+    border-radius: 4px;
+    transition: background 0.14s;
+  }
+  .notice-row:last-child { border-bottom: none; }
+  .notice-row:hover { background: rgba(217, 176, 102, 0.09); }
+  .notice-tag {
+    flex-shrink: 0;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+  }
+  .notice-tag.pin {
+    background: rgba(217, 176, 102, 0.18);
+    color: var(--gold-light);
+    border: 1px solid rgba(217, 176, 102, 0.25);
+  }
+  .notice-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #e4eaf4;
+    font-size: 13px;
+  }
+  .notice-date {
+    flex-shrink: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .notice-footer {
+    padding-top: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Right Login Panel */
+  .login-card {
+    width: 318px;
+    flex-shrink: 0;
+    background: rgba(14, 17, 25, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
+    backdrop-filter: blur(22px);
+    padding: 26px 24px 22px;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  }
+  .login-heading { font-size: 22px; font-weight: 700; color: #fff; }
+  .login-sub { margin-top: 5px; font-size: 12.5px; color: var(--text-muted); }
+
+  .ping-row {
+    margin-top: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--green);
+  }
+  .ping-row.offline { color: var(--red); }
+  .ping-row.checking { color: var(--amber); }
+  .ping-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 8px currentColor;
+  }
+
+  .field { margin-top: 16px; }
+  .field label {
+    display: block;
+    font-size: 12px;
+    color: var(--text-sub);
+    margin-bottom: 6px;
+  }
+  .input-wrap { position: relative; }
+  .input {
+    width: 100%;
+    height: 39px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    background: var(--glass-input);
+    color: #fff;
+    font-size: 13.5px;
+    outline: none;
+    user-select: text;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .input:focus {
+    border-color: rgba(114, 164, 245, 0.85);
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.18);
+  }
+  .pwd-eye {
+    position: absolute;
+    right: 8px; top: 50%; transform: translateY(-50%);
+    border: none; background: transparent; color: var(--text-muted);
+    cursor: pointer; padding: 4px;
+  }
+  .pwd-eye:hover { color: var(--text); }
+
+  .remember-row {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-sub);
+  }
+  .chk-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+  .chk-label input {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 15px; height: 15px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    background: rgba(10, 13, 19, 0.92);
+    cursor: pointer;
+    position: relative;
+    transition: all 0.15s;
+  }
+  .chk-label input:checked {
+    background: var(--gold);
+    border-color: var(--gold-light);
+  }
+  .chk-label input:checked::after {
+    content: "";
+    position: absolute;
+    left: 4px; top: 1px;
+    width: 4px; height: 8px;
+    border: solid #14171f;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+
+  .btn-gold {
+    margin-top: 18px;
+    width: 100%;
+    height: 46px;
+    border: none;
+    border-radius: 7px;
+    background: linear-gradient(180deg, #e5c17a 0%, #cfa150 100%);
+    color: #15171e;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(217, 176, 102, 0.30);
+    transition: filter 0.15s, transform 0.1s;
+  }
+  .btn-gold:hover { filter: brightness(1.06); }
+  .btn-gold:active { transform: translateY(1px); }
+  .btn-gold:disabled { opacity: 0.65; cursor: not-allowed; }
+
+  .launch-hint {
+    margin-top: 10px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-muted);
+    text-align: center;
+    min-height: 18px;
+  }
+  .launch-hint.ok { color: #7ee2a8; }
+
+  .auth-links {
+    margin-top: 16px;
+    display: flex;
+    justify-content: space-around;
+    padding: 0 8px;
+  }
+  .auth-links button {
+    border: none; background: transparent;
+    color: var(--text-sub); font-size: 12.5px;
+    cursor: pointer; transition: color 0.15s;
+  }
+  .auth-links button:hover { color: var(--gold-light); }
+
+  .login-spacer { flex: 1; }
+
+  .quick-dual {
+    margin-top: 16px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .btn-ghost {
+    height: 38px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    background: rgba(255, 255, 255, 0.045);
+    color: #dce3ef;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .btn-ghost:hover {
+    background: rgba(217, 176, 102, 0.12);
+    border-color: var(--border-gold);
+    color: var(--gold-light);
+  }
+
+  /* ================= PAGE 2: CDK REDEEM ================= */
+  .cdk-shell {
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 2px;
+  }
+  #page-cdk .panel-card { padding: 12px 16px; }
+  .section-h1 {
+    font-size: 20px;
+    font-weight: 700;
+    color: #fff;
+    margin-bottom: 2px;
+  }
+  .panel-card {
+    background: var(--glass-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    backdrop-filter: blur(18px);
+  }
+  .card-label {
+    font-size: 12.5px;
+    color: var(--text-sub);
+    margin-bottom: 8px;
+  }
+  .cdk-textarea {
+    width: 100%;
+    height: 86px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(10, 12, 18, 0.88);
+    color: #f1f5f9;
+    font-family: Consolas, "Microsoft YaHei UI", monospace;
+    font-size: 12.5px;
+    resize: none;
+    outline: none;
+    user-select: text;
+  }
+  .cdk-textarea:focus { border-color: var(--border-gold); }
+  .help-text {
+    margin-top: 8px;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--text-muted);
+  }
+  .cdk-target-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .cdk-target-col { display: flex; flex-direction: column; gap: 6px; min-width: 170px; flex: 1; }
+  .cdk-target-col span { font-size: 11.5px; color: var(--text-muted); }
+  .select {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(11, 14, 21, 0.92);
+    color: #eef2f8;
+    font-size: 13px;
+    outline: none;
+  }
+  .select:focus { border-color: var(--border-gold); }
+  .btn-sub {
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e2e8f0;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .btn-sub:hover { background: rgba(217, 176, 102, 0.14); border-color: var(--border-gold); color: var(--gold-light); }
+
+  .cdk-welfare-bar {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .btn-pill {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 99px;
+    border: 1px solid rgba(217, 176, 102, 0.30);
+    background: rgba(217, 176, 102, 0.10);
+    color: var(--gold-light);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .btn-pill:hover { background: rgba(217, 176, 102, 0.22); }
+
+  .cdk-action-box {
+    display: flex;
+    justify-content: center;
+  }
+  .btn-redeem {
+    width: 240px;
+    height: 40px;
+    border: none;
+    border-radius: 7px;
+    background: linear-gradient(180deg, #e5c17a 0%, #cfa150 100%);
+    color: #14171f;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 3px;
+    cursor: pointer;
+    transition: filter 0.15s;
+  }
+  .btn-redeem:hover { filter: brightness(1.07); }
+  .btn-redeem:disabled { background: #3f4654; color: #94a3b8; cursor: not-allowed; }
+
+  .result-log {
+    height: 100px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: rgba(10, 12, 18, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-family: Consolas, "Microsoft YaHei UI", monospace;
+    font-size: 12px;
+    line-height: 1.65;
+    user-select: text;
+    color: var(--text-sub);
+  }
+  .log-ok { color: var(--green); }
+  .log-err { color: #f87171; }
+
+  /* ================= PAGE 3: ABYSS LEADERBOARD ================= */
+  .rank-shell {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .rank-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .eyebrow {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+  .rank-h1 { font-size: 24px; font-weight: 700; margin-top: 2px; color: #fff; }
+  .rank-meta {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-sub);
+    line-height: 1.7;
+  }
+  .rank-sync { color: var(--green); font-size: 12px; }
+  .rank-controls { display: flex; align-items: center; gap: 8px; padding-top: 12px; }
+
+  .boards-grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    min-height: 0;
+  }
+  .board-card {
+    background: rgba(16, 20, 30, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    border-radius: 10px;
+    padding: 16px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    min-height: 380px;
+    backdrop-filter: blur(16px);
+  }
+  .board-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .board-name { font-size: 17px; font-weight: 700; color: #f8fafc; }
+  .board-desc { margin-top: 5px; font-size: 11.5px; color: var(--text-muted); }
+  .btn-reward {
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: #cbd5e1;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .btn-reward:hover { border-color: var(--border-gold); color: var(--gold-light); }
+
+  .board-table {
+    margin-top: 12px;
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .board-table th {
+    text-align: left;
+    color: var(--text-muted);
+    font-weight: 500;
+    padding: 6px 4px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 11px;
+  }
+  .board-table th.num, .board-table td.num { text-align: right; }
+  .board-table td {
+    padding: 9px 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+    color: #e2e8f0;
+  }
+  .board-table tr:last-child td { border-bottom: none; }
+  .rank-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px; height: 22px;
+    border-radius: 5px;
+    font-weight: 700;
+    font-size: 11.5px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+  }
+  .rank-badge.r1 { background: linear-gradient(180deg, #f3ce78, #c49033); color: #16181f; }
+  .rank-badge.r2 { background: linear-gradient(180deg, #cfd8e6, #8f9bb0); color: #16181f; }
+  .rank-badge.r3 { background: linear-gradient(180deg, #d79c6e, #9c6238); color: #16181f; }
+  .avg-val { color: var(--gold-light); font-weight: 600; }
+  .acct-mask { color: var(--text-muted); font-size: 11.5px; }
+  .board-empty {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12px;
+    padding: 28px 10px;
+    line-height: 1.7;
+  }
+
+  /* ================= PAGE 4: SETTINGS ================= */
+  .settings-shell {
+    width: 100%;
+    max-width: 920px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    height: 100%;
+  }
+  .subtabs {
+    display: flex;
+    gap: 20px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding-bottom: 2px;
+  }
+  .subtab {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-size: 13.5px;
+    padding: 8px 4px 10px;
+    cursor: pointer;
+    position: relative;
+  }
+  .subtab:hover { color: #fff; }
+  .subtab.active { color: var(--gold-light); font-weight: 600; }
+  .subtab.active::after {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; bottom: -2px;
+    height: 2px;
+    background: var(--gold);
+  }
+  .subpane { display: none; flex-direction: column; gap: 12px; flex: 1; }
+  .subpane.active { display: flex; }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .setting-title { font-size: 13.5px; color: #f1f5f9; font-weight: 500; }
+  .setting-desc { margin-top: 4px; font-size: 12px; color: var(--text-muted); }
+
+  /* Gold Toggle Switch Pill */
+  .switch {
+    position: relative;
+    width: 52px; height: 26px;
+    border-radius: 99px;
+    border: none;
+    background: #2f3542;
+    cursor: pointer;
+    transition: background 0.18s;
+    flex-shrink: 0;
+  }
+  .switch::before {
+    content: "OFF";
+    position: absolute;
+    right: 8px; top: 50%; transform: translateY(-50%);
+    font-size: 10px; font-weight: 700; color: #94a3b8;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    left: 3px; top: 3px;
+    width: 20px; height: 20px;
+    border-radius: 50%;
+    background: #e2e8f0;
+    transition: transform 0.18s;
+  }
+  .switch.on { background: linear-gradient(90deg, #cfa14f, #e8c67e); }
+  .switch.on::before { content: "ON"; left: 9px; right: auto; color: #1b1710; }
+  .switch.on::after { transform: translateX(26px); background: #fff; }
+
+  .dir-row {
+    margin-top: 10px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  .dir-row .input { flex: 1; height: 36px; font-size: 12.5px; }
+  .btn-gold-sm {
+    height: 36px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 6px;
+    background: linear-gradient(180deg, #e7c57f 0%, #cfa14e 100%);
+    color: #16181f;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .btn-gold-sm:hover { filter: brightness(1.07); }
+
+  .radio-row {
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    font-size: 12.5px;
+    color: var(--text-sub);
+  }
+  .radio-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .radio-row input { accent-color: var(--gold); cursor: pointer; }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .settings-footer {
+    margin-top: auto;
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 8px;
+  }
+  .btn-danger {
+    height: 36px;
+    padding: 0 18px;
+    border-radius: 6px;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    background: var(--red-btn);
+    color: #fee2e2;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-danger:hover { background: #a82828; }
+
+  /* ================= BOTTOM STATUS BAR ================= */
+  .statusbar {
+    height: 32px;
+    flex-shrink: 0;
+    background: rgba(9, 12, 18, 0.88);
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    backdrop-filter: blur(14px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    gap: 14px;
+  }
+  .health-btn {
+    border: none; background: transparent;
+    color: var(--text-sub);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .health-btn:hover { background: rgba(255,255,255,0.06); color: var(--gold-light); }
+  .health-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .health-dot.warn { background: var(--amber); }
+  .health-dot.bad { background: var(--red); }
+
+  .status-center {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    justify-content: center;
+  }
+  .progress-track {
+    width: 180px; height: 5px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.10);
+    overflow: hidden;
+    display: none;
+  }
+  .progress-track.show { display: block; }
+  .progress-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #c9973e, #fae09f);
+    transition: width 0.15s ease;
+  }
+  .status-msg {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #cbd5e1;
+    max-width: 460px;
+  }
+
+  /* ================= MODALS ================= */
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(4, 6, 11, 0.74);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .modal-mask.show { display: flex; }
+  .modal-box {
+    width: 100%;
+    max-width: 500px;
+    background: #121620;
+    border: 1px solid rgba(217, 176, 102, 0.28);
+    border-radius: 10px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+    animation: fadeIn 0.15s ease;
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+  }
+  .modal-head h3 { font-size: 15px; font-weight: 600; color: var(--gold-light); }
+  .modal-close {
+    border: none; background: transparent; color: var(--text-muted);
+    font-size: 18px; cursor: pointer; padding: 0 6px;
+  }
+  .modal-close:hover { color: #fff; }
+  .modal-body {
+    padding: 18px;
+    max-height: 68vh;
+    overflow-y: auto;
+    line-height: 1.7;
+    color: #dbe3f0;
+    font-size: 13px;
+    user-select: text;
+  }
+  .modal-body pre {
+    white-space: pre-wrap;
+    font-family: inherit;
+    margin: 0;
+  }
+  .modal-foot {
+    padding: 12px 18px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+  .kv-list { display: flex; flex-direction: column; gap: 8px; }
+  .kv-item {
+    display: flex; justify-content: space-between; gap: 12px;
+    padding: 8px 10px; border-radius: 6px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 12.5px;
+  }
+  .kv-item .k { color: var(--text-muted); }
+  .kv-item .v { color: #eef2f8; font-weight: 500; text-align: right; word-break: break-all; }
+  .kv-item .v.ok { color: var(--green); }
+  .kv-item .v.bad { color: #f87171; }
+  .kbd {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 4px;
+    border: 1px solid rgba(217, 176, 102, 0.4);
+    background: rgba(217, 176, 102, 0.14);
+    color: var(--gold-light);
+    font-family: Consolas, monospace;
+    font-size: 12px;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    top: 48px; left: 50%;
+    transform: translateX(-50%) translateY(-10px);
+    z-index: 200;
+    padding: 9px 18px;
+    border-radius: 8px;
+    background: rgba(16, 20, 30, 0.94);
+    border: 1px solid var(--border-gold);
+    color: var(--gold-light);
+    font-size: 12.5px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.err { border-color: rgba(239, 68, 68, 0.6); color: #fca5a5; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div class="bg-layer" id="bgLayer"></div>
+  <div class="bg-vignette"></div>
+
+  <!-- Frameless Custom Titlebar -->
+  <header class="titlebar" id="titlebar">
+    <div class="titlebar-left" id="dragRegion">
+      <span class="tb-mark"></span>
+      <span class="tb-brand" id="tbServerName">DNF · 95轮回</span>
+      <span class="tb-sep">|</span>
+      <span class="tb-sub">游戏启动器</span>
+    </div>
+    <div class="win-btns">
+      <button class="win-btn" id="btnMin" title="最小化">
+        <svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="6" width="8" height="1.2" fill="currentColor"/></svg>
+      </button>
+      <button class="win-btn close" id="btnClose" title="关闭">
+        <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar">
+      <div class="logo-block">
+        <div class="logo-dnf">DNF</div>
+        <div class="logo-cn">地下城与勇士</div>
+      </div>
+
+      <div class="nav-caption">游戏中心</div>
+      <nav class="nav-list">
+        <button class="nav-item active" data-page="play">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>开始游戏</span>
+        </button>
+        <button class="nav-item" data-page="cdk">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>
+          <span>CDK兑换</span>
+        </button>
+        <button class="nav-item" data-page="rank">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+          <span>深渊排行榜</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-bottom">
+        <button class="nav-item" data-page="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>设置</span>
+        </button>
+        <button class="diag-link" id="btnExportDiag">导出游戏诊断包</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-col">
+      <div class="pages">
+
+        <!-- PAGE 1: START GAME -->
+        <section class="page active" id="page-play">
+          <div class="play-layout">
+            <div class="play-hero">
+              <div class="hero-head">
+                <div class="version-pill">95级融合版本 · 龙袍1~4期</div>
+                <div class="hero-title">轮回</div>
+                <div class="hero-en">RETURN TO ARAD</div>
+                <div class="hero-slogan">重返阿拉德，再续勇士之路</div>
+              </div>
+
+              <div class="notice-card">
+                <div class="notice-header">
+                  <div class="notice-title">服务器公告</div>
+                  <button class="link-btn" id="btnRefreshNotices">刷新</button>
+                </div>
+                <div class="notice-list" id="noticeList">
+                  <div style="padding:18px 6px;color:var(--text-muted)">正在拉取服务器公告…</div>
+                </div>
+                <div class="notice-footer">
+                  <span>点击公告查看详情 · 更新于 <span id="noticeTime">--:--</span></span>
+                  <span id="onlineBadge">当前在线 -- 人</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="login-card">
+              <div class="login-heading">登录游戏</div>
+              <div class="login-sub">准备好，再次出发</div>
+              <div class="ping-row checking" id="pingBadge">
+                <span class="ping-dot"></span>
+                <span id="pingText">正在测速…</span>
+              </div>
+
+              <div class="field">
+                <label for="inpAccount">账号</label>
+                <div class="input-wrap">
+                  <input class="input" id="inpAccount" type="text" placeholder="请输入游戏账号" autocomplete="off" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="inpPassword">密码</label>
+                <div class="input-wrap">
+                  <input class="input" id="inpPassword" type="password" placeholder="请输入登录密码" style="padding-right:34px" />
+                  <button class="pwd-eye" id="btnEye" type="button" title="显示/隐藏密码">👁</button>
+                </div>
+              </div>
+
+              <div class="remember-row">
+                <label class="chk-label">
+                  <input type="checkbox" id="chkRememberPwd" />
+                  <span>记住密码</span>
+                </label>
+                <button class="link-btn" id="btnClearCreds" type="button">清除</button>
+              </div>
+
+              <button class="btn-gold" id="btnStartGame" type="button">开始游戏</button>
+              <div class="launch-hint" id="launchHint">自动同步 6 路补丁 · 支持龙袍 Alt+1/2/3 热键</div>
+
+              <div class="auth-links">
+                <button id="btnOpenReg" type="button">注册账号</button>
+                <button id="btnOpenWelfare" type="button">快捷福利</button>
+              </div>
+
+              <div class="login-spacer"></div>
+              <div class="quick-dual">
+                <button class="btn-ghost" id="btnCheckUpdate" type="button">6路检查更新</button>
+                <button class="btn-ghost" id="btnDragonGuide" type="button">龙袍热键说明</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PAGE 2: CDK REDEEM -->
+        <section class="page" id="page-cdk">
+          <div class="cdk-shell">
+            <div class="section-h1">CDK 兑换</div>
+
+            <div class="panel-card">
+              <div class="card-label">CDK / 口令码</div>
+              <textarea class="cdk-textarea" id="txtCdkInput" placeholder="输入 CDK（可多行批量粘贴）或口令码（单条单行）"></textarea>
+              <div class="help-text">
+                CDK 可批量粘贴，一行一个，支持名称、标签和全角字符，重复码自动去重；每批最多 500 个。口令码限单条单行，2–64 字，区分大小写。
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-label" id="cdkAccountHint">兑换前请先在「开始游戏」页登录 95 账号</div>
+              <div class="cdk-target-row">
+                <div class="cdk-target-col">
+                  <span>登录账号</span>
+                  <input class="input" id="cdkAccountDisplay" readonly placeholder="未登录" style="height:36px;opacity:0.85" />
+                </div>
+                <div class="cdk-target-col">
+                  <span>投放角色</span>
+                  <select class="select" id="selCdkChar"><option value="">请先登录加载角色</option></select>
+                </div>
+                <button class="btn-sub" id="btnRefreshChars" type="button">刷新角色</button>
+              </div>
+              <div class="cdk-welfare-bar">
+                <button class="btn-pill" id="btnClaimRegBonus" type="button">领取注册 1000 点券</button>
+                <button class="btn-pill" id="btnClaimPrivDaily" type="button">领取特权每日福利</button>
+                <span style="font-size:11.5px;color:var(--text-muted)" id="cdkPrivStatus">特权卡状态：登录后查看</span>
+              </div>
+            </div>
+
+            <div class="panel-card cdk-action-box">
+              <button class="btn-redeem" id="btnDoRedeem" type="button">兑 换</button>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-label">兑换结果</div>
+              <div class="result-log" id="cdkResultLog">等待兑换…</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PAGE 3: ABYSS LEADERBOARD -->
+        <section class="page" id="page-rank">
+          <div class="rank-shell">
+            <div class="rank-top">
+              <div>
+                <div class="eyebrow">ABYSS LEADERBOARD</div>
+                <div class="rank-h1">深渊掉落榜</div>
+                <div class="rank-meta">
+                  以角色为单位，记录每一次深渊征程。<br/>
+                  <span id="rankPeriod">----.--.-- 00:00 — ----.--.-- 00:00 (北京时间)</span><br/>
+                  <span class="rank-sync" id="rankSyncHint">统计中 · 实时增量同步</span><br/>
+                  <span style="color:var(--text-muted)">同一账号下的角色独立上榜；平均掉落 = 史诗件数 ÷ 深渊次数。</span>
+                </div>
+              </div>
+              <div class="rank-controls">
+                <select class="select" id="selRankWeek" style="width:148px"></select>
+                <button class="btn-sub" id="btnRefreshRank" type="button">刷新</button>
+              </div>
+            </div>
+
+            <div class="boards-grid">
+              <div class="board-card">
+                <div class="board-head">
+                  <div class="board-name">肝帝榜</div>
+                  <button class="btn-reward" data-reward="grind" type="button">奖励</button>
+                </div>
+                <div class="board-desc">按角色深渊次数，从高到低排名</div>
+                <div id="boardGrind" style="flex:1;display:flex;flex-direction:column"></div>
+              </div>
+
+              <div class="board-card">
+                <div class="board-head">
+                  <div class="board-name">欧皇榜</div>
+                  <button class="btn-reward" data-reward="lucky" type="button">奖励</button>
+                </div>
+                <div class="board-desc">按平均史诗掉落，从高到低排名</div>
+                <div id="boardLucky" style="flex:1;display:flex;flex-direction:column"></div>
+              </div>
+
+              <div class="board-card">
+                <div class="board-head">
+                  <div class="board-name">大黑蛋子榜</div>
+                  <button class="btn-reward" data-reward="unlucky" type="button">奖励</button>
+                </div>
+                <div class="board-desc">按平均史诗掉落，从低到高排名</div>
+                <div id="boardUnlucky" style="flex:1;display:flex;flex-direction:column"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PAGE 4: SETTINGS -->
+        <section class="page" id="page-settings">
+          <div class="settings-shell">
+            <div class="subtabs">
+              <button class="subtab active" data-sub="basic" type="button">基础设置</button>
+              <button class="subtab" data-sub="client" type="button">画质与客户端</button>
+              <button class="subtab" data-sub="about" type="button">关于</button>
+            </div>
+
+            <!-- Basic Settings Tab -->
+            <div class="subpane active" id="sub-basic">
+              <div class="panel-card">
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">退出游戏时弹出</div>
+                    <div class="setting-desc">关闭游戏客户端后自动将启动器恢复到前台</div>
+                  </div>
+                  <button class="switch on" id="swPopExit" type="button"></button>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="setting-title">关闭窗口</div>
+                <div class="setting-desc">点击右上角关闭按钮直接退出登录器；如需在游戏内使用 Alt+1/2/3 龙袍热键，请点击最小化保持后台运行。</div>
+              </div>
+
+              <div class="panel-card">
+                <div class="setting-title">背景设置</div>
+                <div class="setting-desc">自定义图片目录（留空则使用内置轮回高清背景图，支持 JPG / PNG / WEBP）</div>
+                <div class="dir-row">
+                  <input class="input" id="inpBgDir" placeholder="留空使用内置轮回背景图" />
+                  <button class="btn-gold-sm" id="btnBrowseBg" type="button">选择目录</button>
+                </div>
+                <div class="radio-row">
+                  <span>轮播设置</span>
+                  <label><input type="radio" name="bgMode" value="sequential" checked /> 顺序轮播</label>
+                  <label><input type="radio" name="bgMode" value="random" /> 随机轮播</label>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="setting-title">线路与管理中心</div>
+                <div class="setting-desc">默认已内置正式服线路，无需手动修改；如需切换测试服可在此调整</div>
+                <div class="dir-row">
+                  <input class="input" id="inpControlUrl" />
+                  <button class="btn-sub" id="btnSaveUrl" type="button">保存并测速</button>
+                </div>
+              </div>
+
+              <div class="settings-footer">
+                <button class="btn-danger" id="btnResetAll" type="button">清除所有配置</button>
+              </div>
+            </div>
+
+            <!-- Client & Display Settings Tab -->
+            <div class="subpane" id="sub-client">
+              <div class="panel-card">
+                <div class="setting-title">95JP 客户端目录</div>
+                <div class="setting-desc">请选择包含 ARAD.exe 的客户端根目录（启动前将自动同步 client.ini 与 DisplayCompat.ini）</div>
+                <div class="dir-row">
+                  <input class="input" id="inpClientDir" placeholder="选择包含 ARAD.exe 的目录" />
+                  <button class="btn-gold-sm" id="btnBrowseClient" type="button">选择目录</button>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="setting-title">显示比例与角色模型</div>
+                <div class="radio-row" style="margin-top:10px">
+                  <span>画面比例</span>
+                  <label><input type="radio" name="aspect" value="native" checked /> 经典原生 4:3 (native)</label>
+                  <label><input type="radio" name="aspect" value="wide" /> 真宽屏 16:9 (wide)</label>
+                </div>
+                <div class="two-col" style="margin-top:14px">
+                  <div>
+                    <div class="card-label" style="margin-bottom:6px">男鬼剑模型</div>
+                    <select class="select" id="selSwordModel" style="width:100%">
+                      <option value="original">original（经典原版模型）</option>
+                      <option value="modern">modern（新版重制模型）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div class="card-label" style="margin-bottom:6px">女格斗模型</div>
+                    <select class="select" id="selFighterModel" style="width:100%">
+                      <option value="original">original（经典原版模型）</option>
+                      <option value="modern">modern（新版重制模型）</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="setting-title" style="margin-bottom:12px">95JP 原生内置插件模块</div>
+                <div class="two-col">
+                  <div class="setting-row">
+                    <div><div class="setting-title" style="font-size:12.5px">DisplayCompat</div><div class="setting-desc">宽屏适配与模型切换</div></div>
+                    <button class="switch on" id="swDisplayCompat" type="button"></button>
+                  </div>
+                  <div class="setting-row">
+                    <div><div class="setting-title" style="font-size:12.5px">MultiInstance</div><div class="setting-desc">客户端多开支持</div></div>
+                    <button class="switch on" id="swMulti" type="button"></button>
+                  </div>
+                  <div class="setting-row">
+                    <div><div class="setting-title" style="font-size:12.5px">GameNative</div><div class="setting-desc">95 内置助手与扩展</div></div>
+                    <button class="switch on" id="swGameNative" type="button"></button>
+                  </div>
+                  <div class="setting-row">
+                    <div><div class="setting-title" style="font-size:12.5px">AutoFire</div><div class="setting-desc">原生平 X 连发</div></div>
+                    <button class="switch on" id="swAutoFire" type="button"></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- About Tab -->
+            <div class="subpane" id="sub-about">
+              <div class="panel-card">
+                <div class="setting-title">DNF · 95轮回融合端 游戏启动器 v50</div>
+                <div class="setting-desc" style="margin-top:8px;line-height:1.8">
+                  • 融合 90 端经典玩法与 95JP 2.2.7 完整内容，支持 6 路并发 SHA256 增量热更新。<br/>
+                  • 内置零注入神器龙袍 1~4 期完整特效热键通道（仅在 ARAD.exe 处于前台时生效，零内存补丁）：<br/>
+                  &nbsp;&nbsp;<span class="kbd">Alt+1</span> 切换全套「(战斗)形态」外观 &nbsp;|&nbsp;
+                  <span class="kbd">Alt+2</span> 城镇神兽/光翼/机甲/山海骑乘 &nbsp;|&nbsp;
+                  <span class="kbd">Alt+3</span> 进图自动战斗形态开关<br/>
+                  • 所有特权、掉落、爆率与全服运营规则均由云端 GM v50 后台统一实时下发。
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- Bottom Status Bar -->
+      <footer class="statusbar">
+        <button class="health-btn" id="btnHealth" type="button">
+          <span class="health-dot" id="healthDot"></span>
+          <span>认证服务健康检查 · NET-HEALTH · 查看详情</span>
+        </button>
+
+        <div class="status-center">
+          <div class="progress-track" id="progressTrack"><div class="progress-fill" id="progressFill"></div></div>
+          <span class="status-msg" id="statusMsg"></span>
+        </div>
+
+        <span>融合模式 v50</span>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<!-- Generic Modal -->
+<div class="modal-mask" id="modalMask">
+  <div class="modal-box" id="modalBox">
+    <div class="modal-head">
+      <h3 id="modalTitle">提示</h3>
+      <button class="modal-close" id="modalClose" type="button">×</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const state = {
+    config: {},
+    serverInfo: null,
+    loggedAccount: '',
+    characters: [],
+    hasPrivilegeCard: false,
+    privilegeClaimedToday: false,
+    registerBonus: null,
+    rewardsInfo: {},
+    bgList: [],
+    bgIndex: 0,
+    bgTimer: null,
+    busy: false
+  };
+
+  let reqSeq = 1;
+  const pending = new Map();
+
+  function rpc(action, data = {}) {
+    return new Promise((resolve, reject) => {
+      const id = 'r' + (reqSeq++);
+      pending.set(id, { resolve, reject });
+      window.chrome.webview.postMessage(JSON.stringify({ id, action, data }));
+    });
+  }
+
+  window.__onHostMessage = (msg) => {
+    if (msg.replyTo && pending.has(msg.replyTo)) {
+      const p = pending.get(msg.replyTo);
+      pending.delete(msg.replyTo);
+      if (msg.error) p.reject(new Error(msg.error));
+      else p.resolve(msg.data);
+      return;
+    }
+    if (msg.event === 'progress') {
+      const track = document.getElementById('progressTrack');
+      const fill = document.getElementById('progressFill');
+      const text = document.getElementById('statusMsg');
+      if (msg.data.active) {
+        track.classList.add('show');
+        fill.style.width = Math.max(0, Math.min(100, msg.data.percent || 0)) + '%';
+      } else {
+        track.classList.remove('show');
+      }
+      text.textContent = msg.data.text || '';
+    } else if (msg.event === 'toast') {
+      showToast(msg.data.text || '', !!msg.data.isError);
+      if (msg.data.status) document.getElementById('statusMsg').textContent = msg.data.status;
+    }
+  };
+
+  let toastTimer = null;
+  function showToast(text, isError = false) {
+    const el = document.getElementById('toast');
+    el.textContent = text;
+    el.className = 'toast show' + (isError ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function fmtDateShort(unixSec) {
+    if (!unixSec) return '';
+    const d = new Date(unixSec * 1000);
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${m}-${day}`;
+  }
+
+  /* ===== Modal Helpers ===== */
+  const modalMask = document.getElementById('modalMask');
+  function openModal(title, bodyHtml, footHtml = '<button class="btn-sub" id="mOk" type="button">关闭</button>') {
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = bodyHtml;
+    document.getElementById('modalFoot').innerHTML = footHtml;
+    modalMask.classList.add('show');
+    const ok = document.getElementById('mOk');
+    if (ok) ok.onclick = closeModal;
+  }
+  function closeModal() { modalMask.classList.remove('show'); }
+  document.getElementById('modalClose').onclick = closeModal;
+  modalMask.addEventListener('click', e => { if (e.target === modalMask) closeModal(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+  /* ===== Window Controls & Frameless Drag ===== */
+  document.getElementById('dragRegion').addEventListener('mousedown', (e) => {
+    if (e.button === 0) rpc('dragWindow');
+  });
+  document.getElementById('btnMin').onclick = () => rpc('minimizeWindow');
+  document.getElementById('btnClose').onclick = () => rpc('closeWindow');
+
+  /* ===== Navigation ===== */
+  const appEl = document.getElementById('app');
+  document.querySelectorAll('.nav-item[data-page]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.page;
+      document.querySelectorAll('.nav-item[data-page]').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + target));
+      appEl.classList.toggle('page-dim', target !== 'play');
+      if (target === 'rank') loadAbyssRanking();
+      if (target === 'cdk' && state.loggedAccount) refreshCharacters(false);
+    });
+  });
+
+  document.querySelectorAll('.subtab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      const sub = tab.dataset.sub;
+      document.querySelectorAll('.subtab').forEach(t => t.classList.toggle('active', t === tab));
+      document.querySelectorAll('.subpane').forEach(p => p.classList.toggle('active', p.id === 'sub-' + sub));
+    });
+  });
+
+  /* ===== Background Slideshow ===== */
+  function applyBackgroundList(list, mode) {
+    state.bgList = Array.isArray(list) ? list : [];
+    clearInterval(state.bgTimer);
+    const layer = document.getElementById('bgLayer');
+    if (state.bgList.length === 0) {
+      layer.style.backgroundImage = 'url("https://launcher.local/hero.jpg")';
+      return;
+    }
+    state.bgIndex = mode === 'random' ? Math.floor(Math.random() * state.bgList.length) : 0;
+    const setBg = () => {
+      layer.style.backgroundImage = `url("${state.bgList[state.bgIndex]}")`;
+    };
+    setBg();
+    if (state.bgList.length > 1) {
+      state.bgTimer = setInterval(() => {
+        if (mode === 'random') {
+          let next = Math.floor(Math.random() * state.bgList.length);
+          if (next === state.bgIndex) next = (next + 1) % state.bgList.length;
+          state.bgIndex = next;
+        } else {
+          state.bgIndex = (state.bgIndex + 1) % state.bgList.length;
+        }
+        setBg();
+      }, 12000);
+    }
+  }
+
+  /* ===== Server Info & Notices ===== */
+  async function refreshServerInfo() {
+    const badge = document.getElementById('pingBadge');
+    const pingText = document.getElementById('pingText');
+    const dot = document.getElementById('healthDot');
+    badge.className = 'ping-row checking';
+    pingText.textContent = '正在测速…';
+    try {
+      const res = await rpc('refreshServerInfo');
+      state.serverInfo = res;
+      if (res.serverName) {
+        document.getElementById('tbServerName').textContent = 'DNF · ' + res.serverName.replace(/融合服$/, '');
+      }
+      if (res.online) {
+        badge.className = 'ping-row';
+        pingText.textContent = `在线 · ${res.latencyMs}ms`;
+        dot.className = 'health-dot';
+      } else {
+        badge.className = 'ping-row offline';
+        pingText.textContent = `维护中 · ${res.latencyMs}ms`;
+        dot.className = 'health-dot warn';
+      }
+      document.getElementById('onlineBadge').textContent = `当前在线 ${res.onlinePlayers ?? 0} 人`;
+      document.getElementById('noticeTime').textContent = res.serverTime || new Date().toTimeString().slice(0, 5);
+      if (res.dragonRobeEffectsEnabled) {
+        document.getElementById('launchHint').textContent = '神器龙袍 1~4 期特效已开启 · 游戏内按 Alt+1/2/3 触发';
+      }
+      renderNotices(res.notices || []);
+    } catch (err) {
+      badge.className = 'ping-row offline';
+      pingText.textContent = '连接失败';
+      dot.className = 'health-dot bad';
+      document.getElementById('noticeList').innerHTML = `<div style="padding:16px 6px;color:#f87171">无法连接管理中心：${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderNotices(notices) {
+    const el = document.getElementById('noticeList');
+    if (!notices.length) {
+      el.innerHTML = '<div style="padding:18px 6px;color:var(--text-muted)">暂无服务器公告</div>';
+      return;
+    }
+    el.innerHTML = notices.map((n, idx) => `
+      <div class="notice-row" data-nidx="${idx}">
+        <span class="notice-tag ${n.pinned ? 'pin' : ''}">${n.pinned ? '置顶' : '公告'}</span>
+        <span class="notice-text">${esc(n.title)}</span>
+        <span class="notice-date">${fmtDateShort(n.createdAt)} &gt;</span>
+      </div>
+    `).join('');
+    el.querySelectorAll('.notice-row').forEach(row => {
+      row.onclick = () => {
+        const n = notices[Number(row.dataset.nidx)];
+        openModal(n.title || '服务器公告', `<pre>${esc(n.content || '')}</pre>`);
+      };
+    });
+  }
+  document.getElementById('btnRefreshNotices').onclick = refreshServerInfo;
+
+  /* ===== Auth & Launch Flow ===== */
+  document.getElementById('btnEye').onclick = () => {
+    const p = document.getElementById('inpPassword');
+    p.type = p.type === 'password' ? 'text' : 'password';
+  };
+  document.getElementById('btnClearCreds').onclick = async () => {
+    document.getElementById('inpAccount').value = '';
+    document.getElementById('inpPassword').value = '';
+    document.getElementById('chkRememberPwd').checked = false;
+    await rpc('clearCredentials');
+    showToast('已清除记住的账号与密码');
+  };
+
+  function updateLoggedUi(res) {
+    state.loggedAccount = res.account || '';
+    state.characters = res.characters || [];
+    state.hasPrivilegeCard = !!res.hasPrivilegeCard;
+    state.privilegeClaimedToday = !!res.privilegeClaimedToday;
+    state.registerBonus = res.registerBonus || null;
+
+    document.getElementById('cdkAccountDisplay').value = state.loggedAccount || '';
+    document.getElementById('cdkAccountHint').textContent = state.loggedAccount
+      ? `当前已登录账号：${state.loggedAccount}，选择投放角色后即可批量兑换`
+      : '兑换前请先在「开始游戏」页登录 95 账号';
+
+    const sel = document.getElementById('selCdkChar');
+    if (state.characters.length > 0) {
+      sel.innerHTML = state.characters.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    } else {
+      sel.innerHTML = '<option value="">该账号暂未创建角色</option>';
+    }
+
+    const privText = state.hasPrivilegeCard
+      ? (state.privilegeClaimedToday ? '特权卡：已开通（今日已领）' : '特权卡：已开通（今日可领）')
+      : '特权卡：未开通';
+    document.getElementById('cdkPrivStatus').textContent = privText;
+  }
+
+  async function doStartGame() {
+    if (state.busy) return;
+    const account = document.getElementById('inpAccount').value.trim();
+    const password = document.getElementById('inpPassword').value;
+    const rememberPassword = document.getElementById('chkRememberPwd').checked;
+    if (!account || !password) {
+      showToast('请输入账号和密码', true);
+      return;
+    }
+    state.busy = true;
+    const btn = document.getElementById('btnStartGame');
+    const hint = document.getElementById('launchHint');
+    btn.disabled = true;
+    btn.textContent = '正在启动…';
+    try {
+      const res = await rpc('launchGame', { account, password, rememberPassword });
+      if (res.login) updateLoggedUi(res.login);
+      hint.className = 'launch-hint ok';
+      hint.textContent = res.message || `已启动游戏（${account}），龙袍 Alt+1/2/3 热键生效中`;
+      showToast('游戏已启动！保持启动器最小化即可使用 Alt+1/2/3 龙袍热键');
+    } catch (err) {
+      hint.className = 'launch-hint';
+      showToast(err.message || '启动失败', true);
+    } finally {
+      state.busy = false;
+      btn.disabled = false;
+      btn.textContent = '开始游戏';
+    }
+  }
+  document.getElementById('btnStartGame').onclick = doStartGame;
+  document.getElementById('inpPassword').addEventListener('keydown', e => { if (e.key === 'Enter') doStartGame(); });
+
+  document.getElementById('btnCheckUpdate').onclick = async () => {
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      const res = await rpc('checkUpdates');
+      showToast(res.message || '补丁检查完成');
+    } catch (err) {
+      showToast(err.message || '更新失败', true);
+    } finally {
+      state.busy = false;
+    }
+  };
+
+  /* ===== Register Modal ===== */
+  document.getElementById('btnOpenReg').onclick = () => {
+    openModal('注册轮回 95 融合服账号', `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div><label style="font-size:12px;color:var(--text-sub)">游戏账号（3–30 位字母/数字/下划线）</label><input class="input" id="mRegAcc" style="margin-top:5px" /></div>
+        <div><label style="font-size:12px;color:var(--text-sub)">登录密码（6–64 位）</label><input class="input" id="mRegPwd" type="password" style="margin-top:5px" /></div>
+        <div><label style="font-size:12px;color:var(--text-sub)">确认密码</label><input class="input" id="mRegPwd2" type="password" style="margin-top:5px" /></div>
+        <div><label style="font-size:12px;color:var(--text-sub)">邀请码（开放注册时可留空）</label><input class="input" id="mRegInv" placeholder="可留空" style="margin-top:5px" /></div>
+      </div>
+    `, `
+      <button class="btn-sub" id="mCancel" type="button">取消</button>
+      <button class="btn-gold-sm" id="mDoReg" type="button">立即注册</button>
+    `);
+    document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('mDoReg').onclick = async () => {
+      const acc = document.getElementById('mRegAcc').value.trim();
+      const p1 = document.getElementById('mRegPwd').value;
+      const p2 = document.getElementById('mRegPwd2').value;
+      const inv = document.getElementById('mRegInv').value.trim();
+      if (!acc || !p1) return showToast('请填写账号和密码', true);
+      if (p1 !== p2) return showToast('两次输入的密码不一致', true);
+      try {
+        const res = await rpc('register', { account: acc, password: p1, inviteCode: inv });
+        document.getElementById('inpAccount').value = acc;
+        document.getElementById('inpPassword').value = p1;
+        closeModal();
+        showToast(res.message || '注册成功！');
+      } catch (err) {
+        showToast(err.message || '注册失败', true);
+      }
+    };
+  };
+
+  /* ===== Quick Welfare Modal ===== */
+  document.getElementById('btnOpenWelfare').onclick = async () => {
+    const acc = document.getElementById('inpAccount').value.trim();
+    const pwd = document.getElementById('inpPassword').value;
+    if (!state.loggedAccount && acc && pwd) {
+      try { updateLoggedUi(await rpc('loginOnly', { account: acc, password: pwd, rememberPassword: document.getElementById('chkRememberPwd').checked })); }
+      catch (err) { return showToast(err.message, true); }
+    }
+    if (!state.loggedAccount) return showToast('请先输入账号密码或启动一次游戏以验证身份', true);
+    const opts = state.characters.length
+      ? state.characters.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')
+      : '<option value="">请先进入游戏创建角色</option>';
+    openModal('快捷福利领取（' + state.loggedAccount + '）', `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <label style="font-size:12px;color:var(--text-sub)">领取角色</label>
+          <select class="select" id="mWelfChar" style="width:100%;margin-top:6px">${opts}</select>
+        </div>
+        <div class="kv-item"><span class="k">特权卡状态</span><span class="v ${state.hasPrivilegeCard ? 'ok' : ''}">${state.hasPrivilegeCard ? (state.privilegeClaimedToday ? '已开通（今日已领）' : '已开通（可领取）') : '未开通'}</span></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px">
+          <button class="btn-gold-sm" id="mBtnRegGift" type="button">领取注册 1000 点券</button>
+          <button class="btn-sub" id="mBtnPrivGift" type="button">领取特权每日福利</button>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted)">提示：在游戏内聊天框直接输入 /新手礼、/特权、/cdk 码 也可随时领取！</div>
+      </div>
+    `);
+    document.getElementById('mBtnRegGift').onclick = () => claimWelfare('claimRegisterBonus', document.getElementById('mWelfChar').value);
+    document.getElementById('mBtnPrivGift').onclick = () => claimWelfare('claimPrivilege', document.getElementById('mWelfChar').value);
+  };
+
+  /* ===== Dragon Robe Hotkeys Guide Modal ===== */
+  document.getElementById('btnDragonGuide').onclick = () => {
+    openModal('神器龙袍 1~4 期完整特效与游戏内指令', `
+      <div class="kv-list">
+        <div class="kv-item"><span class="k">穿齐 8 件龙袍</span><span class="v ok">自动召唤神兽/光翼/机甲/山海伴随 + 移动粒子足迹</span></div>
+        <div class="kv-item"><span class="k"><span class="kbd">Alt+2</span> 或 <span class="kbd">/骑乘</span></span><span class="v">城镇骑乘神兽/变形（全频道同屏可见）</span></div>
+        <div class="kv-item"><span class="k"><span class="kbd">Alt+1</span> 或 <span class="kbd">/变身</span></span><span class="v">城镇一键切换全套「(战斗)形态」外观</span></div>
+        <div class="kv-item"><span class="k"><span class="kbd">Alt+3</span> 或 <span class="kbd">/副本变身</span></span><span class="v">进图自动变身战斗形态开关（回城自动还原）</span></div>
+        <div class="kv-item"><span class="k"><span class="kbd">/龙袍</span></span><span class="v">查看当前穿戴龙袍期数与特效状态</span></div>
+        <div class="kv-item"><span class="k"><span class="kbd">/cdk 码</span> / <span class="kbd">/特权</span> / <span class="kbd">/新手礼</span></span><span class="v">游戏内随时兑换礼包与每日福利</span></div>
+      </div>
+      <p style="margin-top:12px;font-size:12px;color:var(--text-muted)">
+        说明：Alt+1/2/3 热键采用零注入安全通道，仅在游戏窗口处于前台时生效。启动游戏后请保持启动器在后台运行（可点击最小化）。
+      </p>
+    `);
+  };
+
+  /* ===== CDK Page Logic ===== */
+  async function refreshCharacters(showTip = true) {
+    if (!state.loggedAccount) {
+      const acc = document.getElementById('inpAccount').value.trim();
+      const pwd = document.getElementById('inpPassword').value;
+      if (acc && pwd) {
+        try {
+          updateLoggedUi(await rpc('loginOnly', { account: acc, password: pwd, rememberPassword: document.getElementById('chkRememberPwd').checked }));
+          if (showTip) showToast('已登录并同步角色列表');
+          return;
+        } catch (err) {
+          if (showTip) showToast(err.message, true);
+          return;
+        }
+      }
+      if (showTip) showToast('请先在「开始游戏」页输入账号密码并登录', true);
+      return;
+    }
+    try {
+      const res = await rpc('refreshCharacters');
+      updateLoggedUi(res);
+      if (showTip) showToast(`已刷新角色列表（共 ${state.characters.length} 个角色）`);
+    } catch (err) {
+      if (showTip) showToast(err.message, true);
+    }
+  }
+  document.getElementById('btnRefreshChars').onclick = () => refreshCharacters(true);
+
+  async function claimWelfare(action, charName) {
+    if (!state.loggedAccount) return showToast('请先登录账号', true);
+    if (!charName) return showToast('请先选择角色（未建角色请先进游戏创建）', true);
+    try {
+      const res = await rpc(action, { characterName: charName });
+      showToast(res.message || '领取成功！');
+      await refreshCharacters(false);
+    } catch (err) {
+      showToast(err.message || '领取失败', true);
+    }
+  }
+  document.getElementById('btnClaimRegBonus').onclick = () => claimWelfare('claimRegisterBonus', document.getElementById('selCdkChar').value);
+  document.getElementById('btnClaimPrivDaily').onclick = () => claimWelfare('claimPrivilege', document.getElementById('selCdkChar').value);
+
+  document.getElementById('btnDoRedeem').onclick = async () => {
+    if (!state.loggedAccount) {
+      await refreshCharacters(false);
+      if (!state.loggedAccount) return showToast('兑换前请先在「开始游戏」页登录账号', true);
+    }
+    const ch = document.getElementById('selCdkChar').value;
+    const text = document.getElementById('txtCdkInput').value.trim();
+    if (!ch) return showToast('请选择投放角色', true);
+    if (!text) return showToast('请输入至少一条 CDK 或口令码', true);
+
+    const btn = document.getElementById('btnDoRedeem');
+    const log = document.getElementById('cdkResultLog');
+    btn.disabled = true;
+    btn.textContent = '正在兑换…';
+    log.innerHTML = '正在提交批量兑换请求…';
+    try {
+      const res = await rpc('redeemBatch', { characterName: ch, codesText: text });
+      const lines = (res.results || []).map(item =>
+        `<div class="${item.ok ? 'log-ok' : 'log-err'}">[${item.ok ? '成功' : '失败'}] ${esc(item.code)} — ${esc(item.message)}</div>`
+      );
+      log.innerHTML = `<div style="color:var(--gold-light);margin-bottom:4px">完成：共 ${res.total} 条，成功 ${res.succeeded} 条，失败 ${res.failed} 条</div>` + lines.join('');
+      if (res.succeeded > 0) showToast(`兑换完成：成功 ${res.succeeded}/${res.total} 条`);
+      else showToast('本次兑换未成功，请查看下方兑换结果', true);
+    } catch (err) {
+      log.innerHTML = `<div class="log-err">请求失败：${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '兑 换';
+    }
+  };
+
+  /* ===== Abyss Leaderboard ===== */
+  async function loadAbyssRanking(weekOverride) {
+    const sel = document.getElementById('selRankWeek');
+    const week = weekOverride ?? sel.value ?? '';
+    try {
+      const res = await rpc('loadAbyssRanking', { week });
+      state.rewardsInfo = res.rewardsInfo || {};
+      const weeks = res.weeks || [];
+      if (weeks.length && (!sel.options.length || weekOverride === undefined)) {
+        const cur = res.week || weeks[0];
+        sel.innerHTML = weeks.map((w, i) => `<option value="${esc(w)}" ${w === cur ? 'selected' : ''}>${i === 0 ? '本周 (' + esc(w) + ')' : esc(w)}</option>`).join('');
+      }
+      document.getElementById('rankPeriod').textContent = `${res.periodStart || '--'} — ${res.periodEnd || '--'} (北京时间)`;
+      document.getElementById('rankSyncHint').textContent = res.syncHint || '统计中 · 实时增量同步';
+      renderBoard('boardGrind', res.grindBoard || []);
+      renderBoard('boardLucky', res.luckyBoard || []);
+      renderBoard('boardUnlucky', res.unluckyBoard || []);
+    } catch (err) {
+      ['boardGrind', 'boardLucky', 'boardUnlucky'].forEach(id => {
+        document.getElementById(id).innerHTML = `<div class="board-empty">加载失败：${esc(err.message)}</div>`;
+      });
+    }
+  }
+
+  function renderBoard(id, rows) {
+    const host = document.getElementById(id);
+    if (!rows.length) {
+      host.innerHTML = '<div class="board-empty">本周期暂无深渊史诗记录<br/>进入游戏挑战深渊即可实时上榜</div>';
+      return;
+    }
+    host.innerHTML = `
+      <table class="board-table">
+        <thead>
+          <tr><th>排名</th><th>角色名</th><th>所属账号</th><th class="num">次数</th><th class="num">史诗</th><th class="num">平均掉落</th></tr>
+        </thead>
+        <tbody>
+          ${rows.slice(0, 10).map(r => `
+            <tr>
+              <td><span class="rank-badge ${r.rank <= 3 ? 'r' + r.rank : ''}">${r.rank}</span></td>
+              <td>${esc(r.characterName)}</td>
+              <td class="acct-mask">${esc(r.accountMasked)}</td>
+              <td class="num">${r.runs}</td>
+              <td class="num">${r.epics}</td>
+              <td class="num avg-val">${Number(r.averageDrop || 0).toFixed(2)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+  document.getElementById('selRankWeek').onchange = () => loadAbyssRanking(document.getElementById('selRankWeek').value);
+  document.getElementById('btnRefreshRank').onclick = () => loadAbyssRanking(document.getElementById('selRankWeek').value);
+  document.querySelectorAll('.btn-reward').forEach(btn => {
+    btn.onclick = () => {
+      const k = btn.dataset.reward;
+      const map = { grind: '肝帝榜奖励说明', lucky: '欧皇榜奖励说明', unlucky: '大黑蛋子榜奖励说明' };
+      openModal(map[k] || '榜单奖励', `<pre>${esc(state.rewardsInfo[k] || '每周一 06:00 结算后由 GM 后台统一发放排名奖励。')}</pre>`);
+    };
+  });
+
+  /* ===== Settings Sync ===== */
+  function setSwitch(id, on) { document.getElementById(id).classList.toggle('on', !!on); }
+  function getSwitch(id) { return document.getElementById(id).classList.contains('on'); }
+
+  function applyConfigToUi(cfg) {
+    state.config = cfg;
+    document.getElementById('inpAccount').value = cfg.lastAccount || '';
+    document.getElementById('inpPassword').value = cfg.rememberedPassword || '';
+    document.getElementById('chkRememberPwd').checked = !!cfg.rememberPassword;
+    setSwitch('swPopExit', cfg.popOnGameExit);
+    document.getElementById('inpBgDir').value = cfg.backgroundDirectory || '';
+    document.querySelectorAll('input[name="bgMode"]').forEach(r => r.checked = (r.value === (cfg.backgroundPlayMode || 'sequential')));
+    document.getElementById('inpControlUrl').value = cfg.controlCenterUrl || '';
+    document.getElementById('inpClientDir').value = cfg.clientDirectory || '';
+    document.querySelectorAll('input[name="aspect"]').forEach(r => r.checked = (r.value === (cfg.trueWidescreen ? 'wide' : 'native')));
+    document.getElementById('selSwordModel').value = cfg.swordmanModel === 'modern' ? 'modern' : 'original';
+    document.getElementById('selFighterModel').value = cfg.fighterModel === 'modern' ? 'modern' : 'original';
+    setSwitch('swDisplayCompat', cfg.enableDisplayCompat);
+    setSwitch('swMulti', cfg.enableMultiInstance);
+    setSwitch('swGameNative', cfg.enableGameNative);
+    setSwitch('swAutoFire', cfg.enableAutoFire);
+    applyBackgroundList(cfg.customBackgrounds || [], cfg.backgroundPlayMode || 'sequential');
+  }
+
+  async function saveCurrentSettings(silent = true) {
+    const payload = {
+      controlCenterUrl: document.getElementById('inpControlUrl').value.trim(),
+      clientDirectory: document.getElementById('inpClientDir').value.trim(),
+      popOnGameExit: getSwitch('swPopExit'),
+      backgroundDirectory: document.getElementById('inpBgDir').value.trim(),
+      backgroundPlayMode: document.querySelector('input[name="bgMode"]:checked')?.value || 'sequential',
+      trueWidescreen: document.querySelector('input[name="aspect"]:checked')?.value === 'wide',
+      swordmanModel: document.getElementById('selSwordModel').value,
+      fighterModel: document.getElementById('selFighterModel').value,
+      enableDisplayCompat: getSwitch('swDisplayCompat'),
+      enableMultiInstance: getSwitch('swMulti'),
+      enableGameNative: getSwitch('swGameNative'),
+      enableAutoFire: getSwitch('swAutoFire')
+    };
+    const res = await rpc('saveSettings', payload);
+    applyBackgroundList(res.customBackgrounds || [], payload.backgroundPlayMode);
+    if (!silent) showToast('设置已保存');
+  }
+
+  ['swPopExit', 'swDisplayCompat', 'swMulti', 'swGameNative', 'swAutoFire'].forEach(id => {
+    document.getElementById(id).onclick = async (e) => {
+      e.currentTarget.classList.toggle('on');
+      await saveCurrentSettings(true);
+    };
+  });
+  document.querySelectorAll('input[name="bgMode"], input[name="aspect"]').forEach(el => {
+    el.onchange = () => saveCurrentSettings(true);
+  });
+  ['selSwordModel', 'selFighterModel'].forEach(id => {
+    document.getElementById(id).onchange = () => saveCurrentSettings(true);
+  });
+  document.getElementById('inpBgDir').onchange = () => saveCurrentSettings(false);
+  document.getElementById('inpClientDir').onchange = () => saveCurrentSettings(false);
+  document.getElementById('btnSaveUrl').onclick = async () => { await saveCurrentSettings(false); await refreshServerInfo(); };
+
+  document.getElementById('btnBrowseBg').onclick = async () => {
+    const res = await rpc('browseBgDir');
+    if (res && res.selected) {
+      document.getElementById('inpBgDir').value = res.path;
+      applyBackgroundList(res.customBackgrounds || [], document.querySelector('input[name="bgMode"]:checked')?.value || 'sequential');
+      showToast(res.customBackgrounds.length ? `已加载 ${res.customBackgrounds.length} 张自定义背景图` : '该目录未找到图片，继续使用内置背景');
+    }
+  };
+  document.getElementById('btnBrowseClient').onclick = async () => {
+    const res = await rpc('browseClientDir');
+    if (res && res.selected) {
+      document.getElementById('inpClientDir').value = res.path;
+      showToast(res.hasArad ? '客户端目录有效（已识别 ARAD.exe）' : '已选择目录（提示：未检测到 ARAD.exe）', !res.hasArad);
+    }
+  };
+  document.getElementById('btnResetAll').onclick = () => {
+    openModal('确认清除所有配置', '将重置账号记忆、自定义背景与画面插件设置回出厂默认值（不会删除游戏文件），是否继续？', `
+      <button class="btn-sub" id="mCancelR" type="button">取消</button>
+      <button class="btn-danger" id="mConfirmR" type="button">确认清除</button>
+    `);
+    document.getElementById('mCancelR').onclick = closeModal;
+    document.getElementById('mConfirmR').onclick = async () => {
+      const cfg = await rpc('resetAllSettings');
+      applyConfigToUi(cfg);
+      closeModal();
+      showToast('所有配置已恢复默认');
+    };
+  };
+
+  /* ===== NET-HEALTH & Diagnostic Export ===== */
+  document.getElementById('btnHealth').onclick = async () => {
+    openModal('认证服务健康检查 · NET-HEALTH', '<div style="color:var(--text-muted)">正在执行全链路网络与客户端校验…</div>');
+    try {
+      const h = await rpc('healthCheck');
+      openModal('认证服务健康检查 · NET-HEALTH', `
+        <div class="kv-list">
+          <div class="kv-item"><span class="k">管理中心 HTTP</span><span class="v ${h.httpOk ? 'ok' : 'bad'}">${h.httpOk ? `正常 (${h.httpLatencyMs}ms)` : esc(h.httpError || '异常')}</span></div>
+          <div class="kv-item"><span class="k">频道入口端口 (${esc(h.gameIp)}:${h.channelPort})</span><span class="v ${h.channelTcpOk ? 'ok' : 'bad'}">${h.channelTcpOk ? `连通 (${h.channelLatencyMs}ms)` : '不可达'}</span></div>
+          <div class="kv-item"><span class="k">游戏核心端口 (${esc(h.gameIp)}:23101)</span><span class="v ${h.gameTcpOk ? 'ok' : 'bad'}">${h.gameTcpOk ? `连通 (${h.gameLatencyMs}ms)` : '不可达'}</span></div>
+          <div class="kv-item"><span class="k">客户端 ARAD.exe</span><span class="v ${h.aradFound ? 'ok' : 'bad'}">${h.aradFound ? '已就绪' : '未找到（请在设置中指定目录）'}</span></div>
+          <div class="kv-item"><span class="k">云端补丁清单</span><span class="v">${esc(h.manifestSummary || '-')}</span></div>
+          <div class="kv-item"><span class="k">龙袍零注入热键</span><span class="v ${h.hotkeysArmed ? 'ok' : ''}">${h.hotkeysArmed ? '已登录待命（进游戏自动接管 Alt+1/2/3）' : '登录后启动游戏自动启用'}</span></div>
+        </div>
+      `);
+    } catch (err) {
+      openModal('认证服务健康检查 · NET-HEALTH', `<div style="color:#f87171">诊断失败：${esc(err.message)}</div>`);
+    }
+  };
+
+  document.getElementById('btnExportDiag').onclick = async () => {
+    try {
+      const res = await rpc('exportDiagnostics');
+      showToast('诊断包已导出至桌面：' + res.fileName);
+    } catch (err) {
+      showToast('导出失败：' + err.message, true);
+    }
+  };
+
+  /* ===== Boot ===== */
+  (async function boot() {
+    const cfg = await rpc('init');
+    applyConfigToUi(cfg);
+    await refreshServerInfo();
+  })();
+})();
+</script>
+</body>
+</html>

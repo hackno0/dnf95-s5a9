@@ -17,10 +17,11 @@ public sealed class ClientSyncService
 
     public ClientSyncService()
     {
-        // ParallelFileDownloader 要求 AllowAutoRedirect = false
-        var dlHandler = new HttpClientHandler { AllowAutoRedirect = false };
+        // ParallelFileDownloader 要求 AllowAutoRedirect = false；禁用系统代理避免本地代理拦截直连游戏服
+        var dlHandler = new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false };
         downloadClient = new HttpClient(dlHandler) { Timeout = Timeout.InfiniteTimeSpan };
-        apiClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var apiHandler = new HttpClientHandler { UseProxy = false };
+        apiClient = new HttpClient(apiHandler) { Timeout = TimeSpan.FromSeconds(15) };
     }
 
     public HttpClient Api => apiClient;
