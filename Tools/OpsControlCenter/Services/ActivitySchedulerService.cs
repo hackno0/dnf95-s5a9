@@ -7,15 +7,22 @@ public sealed class ActivitySchedulerService : BackgroundService
 {
     private readonly OpsDatabase db;
     private readonly DfoGmProxy proxy;
+    private readonly GmWorkbenchService gmService;
     private readonly ILogger<ActivitySchedulerService> logger;
     private readonly HashSet<string> dailyMailFiredKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> onlinePointsDailyTotals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> scheduledAnnounceLastSent = new(StringComparer.Ordinal);
+    private string onlinePointsDayKey = "";
     private int? savedBaseHellPercent;
     private long? activeHellScheduleId;
+    private int? savedBasePartyExpPercent;
+    private long? activePartyExpScheduleId;
 
-    public ActivitySchedulerService(OpsDatabase db, DfoGmProxy proxy, ILogger<ActivitySchedulerService> logger)
+    public ActivitySchedulerService(OpsDatabase db, DfoGmProxy proxy, GmWorkbenchService gmService, ILogger<ActivitySchedulerService> logger)
     {
         this.db = db;
         this.proxy = proxy;
+        this.gmService = gmService;
         this.logger = logger;
     }
 
@@ -41,6 +48,7 @@ public sealed class ActivitySchedulerService : BackgroundService
             {
                 await SyncPrivilegeAccountsNowAsync(stoppingToken);
                 await TickSchedulesAsync(stoppingToken);
+                await TickScheduledAnnouncementsAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogWarning("ActivityScheduler tick error: {Msg}", ex.Message); }
@@ -59,6 +67,13 @@ public sealed class ActivitySchedulerService : BackgroundService
 
         var schedules = db.ListActivitySchedules();
         ActivityScheduleRow? desiredHellSchedule = null;
+        ActivityScheduleRow? desiredPartyExpSchedule = null;
+
+        if (onlinePointsDayKey != bjDayKey)
+        {
+            onlinePointsDayKey = bjDayKey;
+            onlinePointsDailyTotals.Clear();
+        }
 
         foreach (var sch in schedules)
         {
@@ -108,12 +123,19 @@ public sealed class ActivitySchedulerService : BackgroundService
                 if (activeNow && desiredHellSchedule is null)
                     desiredHellSchedule = sch;
             }
+            else if (sch.ActivityType == "party_exp_rate")
+            {
+                bool activeNow = weekdayMatch;
+                db.MarkActivityState(sch.Id, activeNow ? "active" : "pending", sch.LastRunAt);
+                if (activeNow && desiredPartyExpSchedule is null)
+                    desiredPartyExpSchedule = sch;
+            }
             else if (sch.ActivityType == "online_points")
             {
                 db.MarkActivityState(sch.Id, "active", sch.LastRunAt);
                 if (!weekdayMatch) continue;
                 int intervalMin = ReadIntParam(sch.ParamsJson, "intervalMinutes", 15);
-                if (intervalMin < 5) intervalMin = 5;
+                if (intervalMin < 1) intervalMin = 1;
                 if (sch.LastRunAt is null || nowSec - sch.LastRunAt.Value >= intervalMin * 60)
                 {
                     await ExecuteOnlinePointsScheduleAsync(sch, nowSec, ct);
@@ -125,8 +147,9 @@ public sealed class ActivitySchedulerService : BackgroundService
             }
         }
 
-        // 处理「深渊装备数量倍率·每周」生效与到期自动恢复原值
+        // 处理「深渊装备数量倍率」与「组队经验倍率」生效与到期自动恢复原值
         await ReconcileHellRateScheduleAsync(desiredHellSchedule, nowSec, ct);
+        await ReconcilePartyExpScheduleAsync(desiredPartyExpSchedule, nowSec, ct);
     }
 
     private async Task ExecuteOnlineMailScheduleAsync(ActivityScheduleRow sch, long nowSec, CancellationToken ct)
@@ -150,6 +173,7 @@ public sealed class ActivitySchedulerService : BackgroundService
     {
         int cera = ReadIntParam(sch.ParamsJson, "cera", 0);
         int tokenCera = ReadIntParam(sch.ParamsJson, "tokenCera", 0);
+        int dailyLimit = ReadIntParam(sch.ParamsJson, "dailyLimit", 0);
         if (cera <= 0 && tokenCera <= 0 && sch.Gold == 0)
         {
             db.MarkActivityState(sch.Id, "active", nowSec);
@@ -164,6 +188,14 @@ public sealed class ActivitySchedulerService : BackgroundService
                 string? acct = row.TryGetProperty("account", out var a) ? a.GetString() : null;
                 string? name = row.TryGetProperty("name", out var n) ? n.GetString() : null;
                 if (string.IsNullOrWhiteSpace(acct) || string.IsNullOrWhiteSpace(name)) continue;
+                string limKey = $"{sch.Id}:{acct.ToLowerInvariant()}";
+                int stepTotal = cera + tokenCera;
+                if (dailyLimit > 0 && stepTotal > 0)
+                {
+                    int used = onlinePointsDailyTotals.GetValueOrDefault(limKey);
+                    if (used + stepTotal > dailyLimit) continue;
+                    onlinePointsDailyTotals[limKey] = used + stepTotal;
+                }
                 if (cera > 0) await proxy.AddCurrencyAsync(acct, name, "cera", cera, ct);
                 if (tokenCera > 0) await proxy.AddCurrencyAsync(acct, name, "token-cera", tokenCera, ct);
                 if (sch.Gold > 0) await proxy.MailGoldAsync(acct, name, sch.Gold, sch.MailTitle, ct);
@@ -215,22 +247,100 @@ public sealed class ActivitySchedulerService : BackgroundService
         }
     }
 
-    private async Task<(bool Ok, int PreviousPercent, string Error)> UpdateHellPercentAsync(int newPercent, CancellationToken ct)
+    private async Task ReconcilePartyExpScheduleAsync(ActivityScheduleRow? desired, long nowSec, CancellationToken ct)
+    {
+        if (desired is not null && activePartyExpScheduleId != desired.Id)
+        {
+            int targetPct = ReadIntParam(desired.ParamsJson, "partyMonsterExpPercent", 200);
+            if (targetPct is >= 10 and <= 1000)
+            {
+                var (ok, prevPct, err) = await UpdateServerSettingIntAsync("partyMonsterExpPercent", targetPct, 100, ct);
+                if (ok)
+                {
+                    savedBasePartyExpPercent ??= prevPct;
+                    activePartyExpScheduleId = desired.Id;
+                    db.MarkActivityState(desired.Id, "active", nowSec);
+                    db.RecordActivityRun(desired.Id, desired.Name, desired.ActivityType,
+                        $"已自动切换组队经验倍率: {prevPct}% -> {targetPct}%", true);
+                }
+                else
+                {
+                    db.RecordActivityRun(desired.Id, desired.Name, desired.ActivityType, $"切换组队经验倍率失败: {err}", false);
+                }
+            }
+        }
+        else if (desired is null && activePartyExpScheduleId is not null && savedBasePartyExpPercent is { } restorePct)
+        {
+            long prevId = activePartyExpScheduleId.Value;
+            var (ok, curPct, err) = await UpdateServerSettingIntAsync("partyMonsterExpPercent", restorePct, 100, ct);
+            if (ok)
+            {
+                activePartyExpScheduleId = null;
+                savedBasePartyExpPercent = null;
+                db.RecordActivityRun(prevId, "组队经验倍率恢复", "party_exp_rate",
+                    $"排期结束，已自动恢复原组队经验倍率: {curPct}% -> {restorePct}%", true);
+            }
+            else
+            {
+                db.RecordActivityRun(prevId, "组队经验倍率恢复", "party_exp_rate", $"恢复原组队倍率失败: {err}", false);
+            }
+        }
+    }
+
+    private async Task TickScheduledAnnouncementsAsync(CancellationToken ct)
+    {
+        var env = gmService.GetDomain("announce-schedule");
+        if (env.Content.ValueKind != JsonValueKind.Object ||
+            !env.Content.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+            return;
+
+        var nowUtc = DateTimeOffset.UtcNow;
+        var nowBj = nowUtc.ToOffset(TimeSpan.FromHours(8));
+        long nowSec = nowUtc.ToUnixTimeSeconds();
+        int idx = 0;
+        foreach (var el in items.EnumerateArray())
+        {
+            idx++;
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            bool enabled = !el.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False;
+            if (!enabled) continue;
+            string msg = el.TryGetProperty("content", out var cp) ? (cp.GetString() ?? "").Trim() : "";
+            if (string.IsNullOrWhiteSpace(msg)) continue;
+            int intervalMin = el.TryGetProperty("intervalMinutes", out var ip) && ip.TryGetInt32(out int im) ? Math.Clamp(im, 1, 1440) : 30;
+            string fromStr = el.TryGetProperty("from", out var fp) ? (fp.GetString() ?? "00:00") : "00:00";
+            string untilStr = el.TryGetProperty("until", out var up) ? (up.GetString() ?? "23:59") : "23:59";
+            if (TimeSpan.TryParse(fromStr, out var fromTs) && TimeSpan.TryParse(untilStr, out var untilTs))
+            {
+                if (nowBj.TimeOfDay < fromTs || nowBj.TimeOfDay > untilTs) continue;
+            }
+            string key = (el.TryGetProperty("id", out var idp) ? idp.ToString() : idx.ToString()) + ":" + msg;
+            if (scheduledAnnounceLastSent.TryGetValue(key, out long last) && nowSec - last < intervalMin * 60)
+                continue;
+
+            var (ok, _) = await proxy.BroadcastAsync("all", msg, ct);
+            if (ok) scheduledAnnounceLastSent[key] = nowSec;
+        }
+    }
+
+    private Task<(bool Ok, int PreviousPercent, string Error)> UpdateHellPercentAsync(int newPercent, CancellationToken ct)
+        => UpdateServerSettingIntAsync("hellEquipmentCountPercent", newPercent, 150, ct);
+
+    private async Task<(bool Ok, int PreviousPercent, string Error)> UpdateServerSettingIntAsync(string fieldName, int newValue, int fallback, CancellationToken ct)
     {
         using var doc = await proxy.GetJsonAsync("/api/configurations/ops-rules", ct);
         if (doc is null || !doc.RootElement.TryGetProperty("data", out var data) ||
             !data.TryGetProperty("revision", out var revEl) || !data.TryGetProperty("configuration", out var cfgEl))
-            return (false, 150, "服务端未运行或无法读取 ops-rules");
+            return (false, fallback, "服务端未运行或无法读取 ops-rules");
 
         long rev = revEl.GetInt64();
         var dict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(cfgEl.GetRawText()) ?? [];
         if (!dict.TryGetValue("serverSettings", out var srvEl))
-            return (false, 150, "ops-rules 缺少 serverSettings");
+            return (false, fallback, "ops-rules 缺少 serverSettings");
 
         var srvDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(srvEl.GetRawText()) ?? [];
-        int prev = srvDict.TryGetValue("hellEquipmentCountPercent", out var hp) ? hp.GetInt32() : 150;
-        if (prev == newPercent) return (true, prev, "");
-        srvDict["hellEquipmentCountPercent"] = JsonSerializer.SerializeToElement(newPercent);
+        int prev = srvDict.TryGetValue(fieldName, out var hp) ? hp.GetInt32() : fallback;
+        if (prev == newValue) return (true, prev, "");
+        srvDict[fieldName] = JsonSerializer.SerializeToElement(newValue);
         dict["serverSettings"] = JsonSerializer.SerializeToElement(srvDict);
 
         var (ok, detail) = await proxy.PostJsonAsync("/api/configurations/ops-rules", new

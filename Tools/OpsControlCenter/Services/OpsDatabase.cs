@@ -54,6 +54,8 @@ public sealed record OpsUpdateTaskRow(long Id, long CreatedAt, string TargetVers
 
 public sealed record BackupPolicyVersionRow(int Version, bool Enabled, int IntervalHours, int KeepCount, string PublishedBy, long PublishedAt);
 
+public sealed record DungeonRunReviewRow(string RunKey, string Status, string Note, string Reviewer, int Revision, long UpdatedAt);
+
 public sealed class OpsDatabase
 {
     private readonly string connectionString;
@@ -307,6 +309,14 @@ public sealed class OpsDatabase
                     keep_count INTEGER NOT NULL,
                     published_by TEXT NOT NULL,
                     published_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS dungeon_run_reviews(
+                    run_key TEXT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    note TEXT NOT NULL DEFAULT '',
+                    reviewer TEXT NOT NULL DEFAULT '',
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL
                 );
                 """;
             cmd.ExecuteNonQuery();
@@ -1787,5 +1797,219 @@ public sealed class OpsDatabase
             activeCdks = r.GetInt32(1);
         }
         return (failedMails, activeCdks, totalCdks);
+    }
+
+    // =========================================================================
+    // GM Workbench Extended CRUD (CDK Edit/Delete/Revoke/Retry, Invites, Dungeon Reviews, Filtered Audit)
+    // =========================================================================
+    public void DeleteInvite(string code)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM invite_codes WHERE code=$c";
+            cmd.Parameters.AddWithValue("$c", code.Trim().ToUpperInvariant());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public CdkCampaignRow? GetCampaignById(long id)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT c.id,c.name,c.mode,c.word_code,c.max_per_account,c.max_total,c.expires_at,
+                   c.gold,c.cera,c.token_cera,c.items_json,c.enabled,c.created_at,
+                   (SELECT COUNT(*) FROM cdk_redemptions r WHERE r.campaign_id=c.id),
+                   c.privilege_days
+            FROM cdk_campaigns c WHERE c.id=$id
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new(r.GetInt64(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+            r.GetInt32(4), r.GetInt32(5), r.IsDBNull(6) ? null : r.GetInt64(6),
+            checked((uint)r.GetInt64(7)), r.GetInt32(8), r.GetInt32(9), r.GetString(10),
+            r.GetInt32(11) != 0, r.GetInt64(12), r.GetInt32(13), r.GetInt32(14));
+    }
+
+    public bool UpdateCampaign(long id, string name, int maxPerAccount, int maxTotal, long? expiresAt,
+        uint gold, int cera, int tokenCera, string itemsJson, int privilegeDays)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE cdk_campaigns
+                SET name=$n, max_per_account=$mpa, max_total=$mt, expires_at=$exp,
+                    gold=$g, cera=$c, token_cera=$tc, items_json=$ij, privilege_days=$pd
+                WHERE id=$id
+                """;
+            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.Parameters.AddWithValue("$mpa", Math.Max(1, maxPerAccount));
+            cmd.Parameters.AddWithValue("$mt", Math.Max(0, maxTotal));
+            cmd.Parameters.AddWithValue("$exp", (object?)expiresAt ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$g", (long)gold);
+            cmd.Parameters.AddWithValue("$c", Math.Max(0, cera));
+            cmd.Parameters.AddWithValue("$tc", Math.Max(0, tokenCera));
+            cmd.Parameters.AddWithValue("$ij", string.IsNullOrWhiteSpace(itemsJson) ? "[]" : itemsJson);
+            cmd.Parameters.AddWithValue("$pd", Math.Max(0, privilegeDays));
+            cmd.Parameters.AddWithValue("$id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public void DeleteCampaign(long id)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            using (var c1 = conn.CreateCommand())
+            {
+                c1.Transaction = tx;
+                c1.CommandText = "DELETE FROM cdk_codes WHERE campaign_id=$id";
+                c1.Parameters.AddWithValue("$id", id);
+                c1.ExecuteNonQuery();
+            }
+            using (var c2 = conn.CreateCommand())
+            {
+                c2.Transaction = tx;
+                c2.CommandText = "DELETE FROM cdk_campaigns WHERE id=$id";
+                c2.Parameters.AddWithValue("$id", id);
+                c2.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
+    public bool RevokeCampaignCode(long campaignId, string code)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE cdk_codes SET used_by_account='[REVOKED]', used_character='GM作废', used_at=$now WHERE campaign_id=$cid AND code=$code AND used_by_account IS NULL";
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.Parameters.AddWithValue("$cid", campaignId);
+            cmd.Parameters.AddWithValue("$code", code.Trim().ToUpperInvariant());
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public CdkRedemptionRow? GetRedemptionById(long id)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT r.id,r.campaign_id,c.name,r.code,r.account,r.character_name,r.delivery_status,r.delivery_detail,r.created_at
+            FROM cdk_redemptions r LEFT JOIN cdk_campaigns c ON c.id=r.campaign_id
+            WHERE r.id=$id
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new(r.GetInt64(0), r.GetInt64(1), r.IsDBNull(2) ? "" : r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7), r.GetInt64(8));
+    }
+
+    public Dictionary<string, DungeonRunReviewRow> GetAllDungeonReviews()
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT run_key,status,note,reviewer,revision,updated_at FROM dungeon_run_reviews";
+        using var r = cmd.ExecuteReader();
+        var map = new Dictionary<string, DungeonRunReviewRow>(StringComparer.Ordinal);
+        while (r.Read())
+        {
+            var row = new DungeonRunReviewRow(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetInt64(5));
+            map[row.RunKey] = row;
+        }
+        return map;
+    }
+
+    public DungeonRunReviewRow UpsertDungeonReview(string runKey, string status, string note, string reviewer)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO dungeon_run_reviews(run_key,status,note,reviewer,revision,updated_at)
+                VALUES($k,$s,$n,$r,1,$now)
+                ON CONFLICT(run_key) DO UPDATE SET status=excluded.status, note=excluded.note, reviewer=excluded.reviewer,
+                    revision=dungeon_run_reviews.revision+1, updated_at=excluded.updated_at;
+                SELECT run_key,status,note,reviewer,revision,updated_at FROM dungeon_run_reviews WHERE run_key=$k;
+                """;
+            cmd.Parameters.AddWithValue("$k", runKey);
+            cmd.Parameters.AddWithValue("$s", status);
+            cmd.Parameters.AddWithValue("$n", note ?? "");
+            cmd.Parameters.AddWithValue("$r", reviewer);
+            cmd.Parameters.AddWithValue("$now", now);
+            using var reader = cmd.ExecuteReader();
+            reader.Read();
+            return new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4), reader.GetInt64(5));
+        }
+    }
+
+    public (List<AuditLogRow> Rows, int Total) QueryAuditRecords(
+        string? category, string? account, string? keyword, long? since, long? until, bool? okFilter, int page, int pageSize)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 10, 200);
+        using var conn = Open();
+        var where = new List<string>();
+        using var cmd = conn.CreateCommand();
+        using var cntCmd = conn.CreateCommand();
+
+        void AddParam(string p, object v)
+        {
+            cmd.Parameters.AddWithValue(p, v);
+            cntCmd.Parameters.AddWithValue(p, v);
+        }
+
+        if (!string.IsNullOrWhiteSpace(category) && category != "all")
+        {
+            string clause = category switch
+            {
+                "recharge" => "(action LIKE '%currency%' OR action LIKE '%gold%' OR action LIKE '%vault-gold%' OR action LIKE '%black-diamond%')",
+                "mail_single" => "(action = 'mail-batch' OR action LIKE '%mail/item%' OR action LIKE '%mail/gold%' OR action LIKE '%mail-item%')",
+                "mail_online" => "(action = 'mail-batch-online')",
+                "cdk" => "(action LIKE '%cdk%' OR action LIKE '%invite%')",
+                "ban" => "(action LIKE '%ban%' OR action LIKE '%kick%' OR action LIKE '%disconnect%')",
+                "settings" => "(action LIKE '%config%' OR action LIKE '%setting%' OR action LIKE '%domain%' OR action LIKE '%notice%' OR action LIKE '%broadcast%')",
+                _ => "1=1"
+            };
+            where.Add(clause);
+        }
+        if (!string.IsNullOrWhiteSpace(account))
+        {
+            where.Add("(target LIKE $acct OR detail LIKE $acct)");
+            AddParam("$acct", "%" + account.Trim() + "%");
+        }
+        if (!string.IsNullOrWhiteSpace(keyword))
+        {
+            where.Add("(action LIKE $kw OR target LIKE $kw OR detail LIKE $kw OR operator LIKE $kw)");
+            AddParam("$kw", "%" + keyword.Trim() + "%");
+        }
+        if (since is > 0) { where.Add("utc >= $since"); AddParam("$since", since.Value); }
+        if (until is > 0) { where.Add("utc <= $until"); AddParam("$until", until.Value); }
+        if (okFilter is { } okVal) { where.Add("ok = $ok"); AddParam("$ok", okVal ? 1 : 0); }
+
+        string whereSql = where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
+        cntCmd.CommandText = $"SELECT COUNT(*) FROM ops_audit_log {whereSql}";
+        int total = Convert.ToInt32((long)cntCmd.ExecuteScalar()!);
+
+        cmd.CommandText = $"SELECT id,utc,operator,action,target,detail,ok FROM ops_audit_log {whereSql} ORDER BY id DESC LIMIT $lim OFFSET $off";
+        cmd.Parameters.AddWithValue("$lim", pageSize);
+        cmd.Parameters.AddWithValue("$off", (page - 1) * pageSize);
+
+        using var r = cmd.ExecuteReader();
+        var list = new List<AuditLogRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt32(6) != 0));
+        return (list, total);
     }
 }
