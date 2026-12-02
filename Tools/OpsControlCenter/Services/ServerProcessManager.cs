@@ -186,6 +186,48 @@ public sealed class ServerProcessManager : IAsyncDisposable
         return Start();
     }
 
+    // 紧急停服：强制结束当前实例下所有 DfoServer 进程（绝不触碰 OpsControlCenter 自身）。
+    public (bool Ok, string Message, int KilledCount) ForceKillAllGameProcesses()
+    {
+        int killed = 0;
+        lock (gate)
+        {
+            if (managedProcess is { HasExited: false })
+            {
+                try { managedProcess.Kill(entireProcessTree: true); killed++; } catch { }
+            }
+            managedProcess = null;
+        }
+        try
+        {
+            string targetExe = string.IsNullOrWhiteSpace(options.DfoServerExecutable)
+                ? ""
+                : Path.GetFullPath(options.DfoServerExecutable);
+            int selfPid = Environment.ProcessId;
+            foreach (var p in Process.GetProcessesByName("DfoServer"))
+            {
+                if (p.Id == selfPid) continue;
+                try
+                {
+                    string? pPath = null;
+                    try { pPath = p.MainModule?.FileName; } catch { }
+                    if (string.IsNullOrEmpty(targetExe) || string.IsNullOrEmpty(pPath) ||
+                        string.Equals(Path.GetFullPath(pPath), targetExe, StringComparison.OrdinalIgnoreCase))
+                    {
+                        p.Kill(entireProcessTree: true);
+                        killed++;
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+
+        AppendLog($"[CONTROL] 紧急停服已执行，强制结束 {killed} 个游戏服务端进程。");
+        return (true, killed > 0 ? $"已强制关闭 {killed} 个游戏服务端进程。" : "当前无运行中的游戏服务端进程。", killed);
+    }
+
     public string[] GetRecentLogs(int limit = 200, string? keyword = null)
     {
         lock (gate)

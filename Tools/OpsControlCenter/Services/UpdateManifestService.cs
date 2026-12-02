@@ -34,7 +34,10 @@ public sealed class UpdateManifestService
             foreach (string file in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
             {
                 string rel = Path.GetRelativePath(fullRoot, file).Replace('\\', '/');
-                if (rel.StartsWith('.') || rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
+                if (rel.StartsWith('.') || rel.StartsWith("packages/", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("launcher_base/", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("launcher_out/", StringComparison.OrdinalIgnoreCase) ||
+                    rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
                 using var fs = File.OpenRead(file);
                 string sha = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
                 long len = fs.Length;

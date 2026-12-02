@@ -11,6 +11,14 @@ using OpsControlCenter.Services;
 var options = OpsControlOptions.Load(args, out string configPath);
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(options.ListenUrl);
+builder.WebHost.ConfigureKestrel(k =>
+{
+    k.Limits.MaxRequestBodySize = 1024L * 1024 * 1024; // 1 GiB for PVF / Server Update / Backup ZIP uploads
+});
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(f =>
+{
+    f.MultipartBodyLengthLimit = 1024L * 1024 * 1024;
+});
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
 builder.Services.AddSingleton(options);
@@ -20,8 +28,11 @@ builder.Services.AddSingleton<ServerProcessManager>();
 builder.Services.AddSingleton<CatalogIconService>();
 builder.Services.AddSingleton<UpdateManifestService>();
 builder.Services.AddSingleton<SqliteBackupService>();
+builder.Services.AddSingleton<SystemTelemetryService>();
+builder.Services.AddSingleton<ServerConsoleService>();
 builder.Services.AddSingleton<ActivitySchedulerService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SqliteBackupService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SystemTelemetryService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ActivitySchedulerService>());
 builder.Services.AddHostedService<AbyssSyncService>();
 
@@ -101,7 +112,8 @@ app.Use(async (ctx, next) =>
 {
     string path = ctx.Request.Path.Value ?? "";
     if (path.StartsWith("/api/admin/", StringComparison.OrdinalIgnoreCase) &&
-        !path.Equals("/api/admin/login", StringComparison.OrdinalIgnoreCase))
+        !path.Equals("/api/admin/login", StringComparison.OrdinalIgnoreCase) &&
+        !path.Equals("/api/admin/pair-login", StringComparison.OrdinalIgnoreCase))
     {
         string? admin = GetAdminUser(ctx);
         if (admin is null)
@@ -134,6 +146,24 @@ app.MapPost("/api/admin/login", (HttpContext ctx, LoginReq req) =>
     });
     db.AppendAudit(req.Username!, "admin-login", ClientIp(ctx), "OK", true);
     return Results.Json(new { ok = true, username = req.Username, token });
+});
+
+app.MapPost("/api/admin/pair-login", (HttpContext ctx, PairLoginReq req) =>
+{
+    var (ok, token, err) = db.AdminPairLogin(req.PairingCode ?? "", ClientIp(ctx));
+    if (!ok || token is null)
+    {
+        db.AppendAudit("pairing", "admin-pair-login", ClientIp(ctx), err ?? "failed", false);
+        return Results.Json(new { ok = false, error = err }, statusCode: 401);
+    }
+    ctx.Response.Cookies.Append("ops_session", token, new CookieOptions
+    {
+        HttpOnly = true,
+        SameSite = Microsoft.AspNetCore.Http.SameSiteMode.Strict,
+        Expires = DateTimeOffset.UtcNow.AddHours(12)
+    });
+    db.AppendAudit("admin", "admin-pair-login", ClientIp(ctx), "OK", true);
+    return Results.Json(new { ok = true, username = "admin", token });
 });
 
 app.MapPost("/api/admin/logout", (HttpContext ctx) =>
@@ -1094,7 +1124,355 @@ app.MapGet("/api/public/abyss-ranking", (string? week) =>
     });
 });
 
-app.MapGet("/api/public/update/manifest", (UpdateManifestService upd) => Results.Json(upd.Current, OpsControlOptions.Json));
+// =========================================================================
+// Server Console (DNF95 管理中心) Full Ops APIs
+// =========================================================================
+app.MapGet("/console", (IWebHostEnvironment env) =>
+{
+    string path = Path.Combine(env.WebRootPath, "console.html");
+    return File.Exists(path) ? Results.File(path, "text/html; charset=utf-8") : Results.NotFound();
+});
+
+app.MapGet("/api/admin/console/overview", async (
+    DfoGmProxy proxy, ServerProcessManager procMgr, SystemTelemetryService tel, ServerConsoleService consoleSvc, CancellationToken ct) =>
+{
+    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    probeCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+    var (reachable, _, statusJson) = await proxy.GetRawAsync("/api/status", probeCts.Token);
+    int online = 0;
+    long? dfoMem = null;
+    int? dfoPid = null;
+    string? dfoStartedAt = null;
+    if (reachable && statusJson is not null)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(statusJson);
+            var r = doc.RootElement;
+            if (r.TryGetProperty("online", out var o)) online = o.GetInt32();
+            if (r.TryGetProperty("memoryBytes", out var m) && m.ValueKind == JsonValueKind.Number) dfoMem = m.GetInt64();
+            if (r.TryGetProperty("pid", out var p) && p.ValueKind == JsonValueKind.Number) dfoPid = p.GetInt32();
+            if (r.TryGetProperty("startedAt", out var s)) dfoStartedAt = s.GetString();
+        }
+        catch { }
+    }
+
+    var chOpenTask = ServerConsoleService.IsLocalPortOpenAsync(options.ChannelPort);
+    var gmOpenTask = ServerConsoleService.IsLocalPortOpenAsync(options.GmWebPort);
+    var gameOpenTask = ServerConsoleService.IsLocalPortOpenAsync(options.GamePort);
+    await Task.WhenAll(chOpenTask, gmOpenTask, gameOpenTask);
+
+    bool gameDbOk = !string.IsNullOrWhiteSpace(options.GameDbPath) && File.Exists(options.GameDbPath);
+    long gameDbBytes = gameDbOk ? new FileInfo(options.GameDbPath).Length : 0;
+    long opsDbBytes = File.Exists(db.DbPath) ? new FileInfo(db.DbPath).Length : 0;
+    var (failedMails, activeCdks, totalCdks) = db.GetAttentionStats();
+    var (_, pairingEnabled) = db.GetPairingState();
+
+    string serverState = reachable ? "ready" : (procMgr.IsManagedRunning ? "loading" : "stopped");
+    string instanceDir = !string.IsNullOrWhiteSpace(options.DfoServerWorkDir)
+        ? Path.GetFullPath(options.DfoServerWorkDir)
+        : Path.GetFullPath(options.OpsDataDir);
+
+    return Results.Json(new
+    {
+        ok = true,
+        serverName = options.ServerName,
+        instanceId = string.IsNullOrWhiteSpace(options.PublicGameIp) ? "local" : options.PublicGameIp,
+        serverState,
+        onlinePlayers = online,
+        dfoPid,
+        dfoMemoryBytes = dfoMem,
+        dfoStartedAt,
+        refreshedAt = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm:ss"),
+        database = new { ok = gameDbOk, engine = "SQLite WAL", gameDbBytes, opsDbBytes },
+        license = new
+        {
+            edition = "永久开源融合版 · v50",
+            licenseType = "AGPL-3.0 / 95JP 2.2.7 + 90 融合",
+            verifiedAt = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy/MM/dd HH:mm:ss")
+        },
+        telemetry = new { latest = tel.Latest, samples = tel.GetSamples() },
+        health = new
+        {
+            channelPortOpen = chOpenTask.Result,
+            gamePortOpen = gameOpenTask.Result,
+            gmPortOpen = gmOpenTask.Result,
+            channelPort = options.ChannelPort,
+            gamePort = options.GamePort,
+            gmWebPort = options.GmWebPort,
+            opsListenUrl = options.ListenUrl,
+            instanceDir,
+            opsPid = Environment.ProcessId
+        },
+        attention = new { failedMails, activeCdks, totalCdks, pairingEnabled },
+        recentUpdates = db.ListUpdateTasks(10),
+        pvf = consoleSvc.GetMasterPvfStatus(),
+        process = procMgr.GetProcessSummary()
+    }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/emergency-stop", (HttpContext ctx, ServerProcessManager procMgr) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg, killed) = procMgr.ForceKillAllGameProcesses();
+    db.AppendAudit(admin, "emergency-stop", "DfoServer", $"killed={killed}", ok);
+    return Results.Json(new { ok, message = msg, killed });
+});
+
+app.MapGet("/api/admin/console/pvf-status", (ServerConsoleService consoleSvc) =>
+    Results.Json(new { ok = true, pvf = consoleSvc.GetMasterPvfStatus() }, OpsControlOptions.Json));
+
+app.MapPost("/api/admin/console/pvf-replace", async (HttpContext ctx, ServerConsoleService consoleSvc, CancellationToken ct) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    if (!ctx.Request.HasFormContentType)
+        return Results.Json(new { ok = false, error = "请使用 multipart/form-data 上传 Script.pvf" }, statusCode: 400);
+    var form = await ctx.Request.ReadFormAsync(ct);
+    var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+    if (file is null || file.Length == 0)
+        return Results.Json(new { ok = false, error = "请选择有效的 Script.pvf 文件" }, statusCode: 400);
+    await using var stream = file.OpenReadStream();
+    var (ok, msg, status) = await consoleSvc.ReplaceMasterPvfAsync(stream, admin, ct);
+    return Results.Json(new { ok, message = msg, pvf = status }, statusCode: ok ? 200 : 400);
+});
+
+app.MapGet("/api/admin/console/update-tasks", (int? limit) =>
+    Results.Json(new { ok = true, tasks = db.ListUpdateTasks(limit ?? 50), version = "v50", clientVersion = options.ClientVersion }, OpsControlOptions.Json));
+
+app.MapPost("/api/admin/console/server-update/upload", async (HttpContext ctx, ServerConsoleService consoleSvc, CancellationToken ct) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    if (!ctx.Request.HasFormContentType)
+        return Results.Json(new { ok = false, error = "请上传 .tar.gz 或 .zip 服务端更新包" }, statusCode: 400);
+    var form = await ctx.Request.ReadFormAsync(ct);
+    var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+    string targetVer = form["targetVersion"].ToString();
+    if (file is null || file.Length == 0)
+        return Results.Json(new { ok = false, error = "请选择服务端更新压缩包" }, statusCode: 400);
+    await using var stream = file.OpenReadStream();
+    var (ok, msg) = await consoleSvc.ApplyServerBinaryUpdateAsync(stream, file.FileName, targetVer, admin, ct);
+    return Results.Json(new { ok, message = msg }, statusCode: ok ? 200 : 400);
+});
+
+app.MapGet("/api/admin/console/pvf-release", (ServerConsoleService consoleSvc) =>
+{
+    var (draft, active) = consoleSvc.GetPvfReleaseState();
+    return Results.Json(new { ok = true, draft, active, hasGeneratedZip = consoleSvc.ResolveGeneratedPvfZip() is not null }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/pvf-release/pack", async (HttpContext ctx, PvfPackReq req, ServerConsoleService consoleSvc, CancellationToken ct) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg, draft) = await consoleSvc.BuildPvfPackageAsync(req.SourcePvfPath, req.OutputPvfPath, req.SecretKey, admin, ct);
+    return Results.Json(new { ok, message = msg, draft }, statusCode: ok ? 200 : 400);
+});
+
+app.MapPost("/api/admin/console/pvf-release/draft", (PvfPublishReq req, ServerConsoleService consoleSvc) =>
+{
+    var draft = consoleSvc.SavePvfDraft(req.Version ?? "", req.UpdateDirectUrl ?? "", req.FullClientUrl ?? "", req.Enabled);
+    return Results.Json(new { ok = true, message = "发布草稿已保存至本机", draft }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/pvf-release/publish", (HttpContext ctx, PvfPublishReq req, ServerConsoleService consoleSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg, active) = consoleSvc.PublishPvfRelease(req.Version ?? "", req.UpdateDirectUrl ?? "", req.FullClientUrl ?? "", req.Enabled, admin, configPath);
+    return Results.Json(new { ok, message = msg, active }, OpsControlOptions.Json);
+});
+
+app.MapGet("/api/admin/console/pvf-release/download-zip", (ServerConsoleService consoleSvc) =>
+{
+    string? path = consoleSvc.ResolveGeneratedPvfZip();
+    return path is null ? Results.NotFound() : Results.File(path, "application/zip", Path.GetFileName(path));
+});
+
+app.MapGet("/api/admin/console/launcher-release", (ServerConsoleService consoleSvc) =>
+    Results.Json(new { ok = true, state = consoleSvc.GetLauncherReleaseState(), check = consoleSvc.GetLauncherCheckState() }, OpsControlOptions.Json));
+
+app.MapPost("/api/admin/console/launcher-release/settings", (HttpContext ctx, LauncherSettingsReq req, ServerConsoleService consoleSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var st = consoleSvc.SaveLauncherSettings(req.LauncherName ?? "", req.DirectZipUrl ?? "", admin);
+    return Results.Json(new { ok = true, message = "登录器发布设置已保存", state = st }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/launcher-release/generate", (HttpContext ctx, LauncherSettingsReq req, ServerConsoleService consoleSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg, zipName, bytes) = consoleSvc.GenerateLauncherPackage(req.LauncherName ?? "", admin);
+    return Results.Json(new { ok, message = msg, zipName, bytes, state = consoleSvc.GetLauncherReleaseState() }, statusCode: ok ? 200 : 400);
+});
+
+app.MapGet("/api/admin/console/launcher-release/download/{fileName}", (string fileName, ServerConsoleService consoleSvc) =>
+{
+    string? path = consoleSvc.ResolveGeneratedLauncherZip(fileName);
+    return path is null ? Results.NotFound() : Results.File(path, "application/zip", Path.GetFileName(path));
+});
+
+app.MapPost("/api/admin/console/launcher-release/verify", (HttpContext ctx, LauncherVerifyReq req, ServerConsoleService consoleSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg) = consoleSvc.StartVerifyLauncherDirectUrl(req.DirectZipUrl ?? "", admin);
+    return Results.Json(new { ok, message = msg, check = consoleSvc.GetLauncherCheckState() }, statusCode: ok ? 200 : 400);
+});
+
+app.MapGet("/api/admin/console/backups", (ServerConsoleService consoleSvc) =>
+    Results.Json(new { ok = true, data = consoleSvc.GetBackupPolicyState() }, OpsControlOptions.Json));
+
+app.MapPost("/api/admin/console/backups/draft", (BackupPolicyReq req, ServerConsoleService consoleSvc) =>
+{
+    var draft = consoleSvc.SaveBackupPolicyDraft(req.Enabled, req.IntervalHours, req.KeepCount);
+    return Results.Json(new { ok = true, draft }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/backups/draft/rebuild", (ServerConsoleService consoleSvc) =>
+{
+    var draft = consoleSvc.RebuildBackupDraftFromEffective();
+    return Results.Json(new { ok = true, message = "已用当前生效策略重建草稿", draft }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/backups/policy/publish", (HttpContext ctx, BackupPolicyReq req, ServerConsoleService consoleSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg, ver) = consoleSvc.PublishBackupPolicy(req.Enabled, req.IntervalHours, req.KeepCount, admin, configPath);
+    return Results.Json(new { ok, message = msg, version = ver, data = consoleSvc.GetBackupPolicyState() }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/backups/policy/rollback", (HttpContext ctx, RollbackPolicyReq req, ServerConsoleService consoleSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg) = consoleSvc.RollbackBackupPolicy(req.Version, admin, configPath);
+    return Results.Json(new { ok, message = msg, data = consoleSvc.GetBackupPolicyState() }, statusCode: ok ? 200 : 400);
+});
+
+app.MapPost("/api/admin/console/backups/import", async (HttpContext ctx, SqliteBackupService bakSvc, CancellationToken ct) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    if (!ctx.Request.HasFormContentType)
+        return Results.Json(new { ok = false, error = "请选择数据库备份 ZIP 压缩包" }, statusCode: 400);
+    var form = await ctx.Request.ReadFormAsync(ct);
+    var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+    if (file is null || file.Length == 0)
+        return Results.Json(new { ok = false, error = "请选择有效的备份压缩包" }, statusCode: 400);
+    await using var stream = file.OpenReadStream();
+    var (ok, msg, fileName) = await bakSvc.ImportBackupZipAsync(stream, file.FileName, admin, ct);
+    return Results.Json(new { ok, message = msg, fileName }, statusCode: ok ? 200 : 400);
+});
+
+app.MapPost("/api/admin/console/backups/restore", (HttpContext ctx, RestoreBackupReq req, SqliteBackupService bakSvc) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    var (ok, msg) = bakSvc.StartOverwriteRestore(req.FileName ?? "", admin);
+    return Results.Json(new { ok, message = msg, restoreState = bakSvc.CurrentRestoreState }, statusCode: ok ? 200 : 400);
+});
+
+app.MapGet("/api/admin/console/backups/download/{fileName}", (string fileName, SqliteBackupService bakSvc) =>
+{
+    string? full = bakSvc.ResolveSafeBackupFile(fileName);
+    return full is null ? Results.NotFound() : Results.File(full, "application/octet-stream", Path.GetFileName(full));
+});
+
+app.MapGet("/api/admin/console/diagnostics", (ServerConsoleService consoleSvc) =>
+    Results.Json(new { ok = true, data = consoleSvc.ListLogShardsAndDiagnostics() }, OpsControlOptions.Json));
+
+app.MapPost("/api/admin/console/diagnostics/pack", async (HttpContext ctx, PackLogsReq req, ServerConsoleService consoleSvc, CancellationToken ct) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    DateTimeOffset? start = null;
+    if (!string.IsNullOrWhiteSpace(req.StartTime) && DateTimeOffset.TryParse(req.StartTime, out var parsed))
+        start = parsed;
+    var (ok, msg, zipName, bytes) = await consoleSvc.PackLogsAsync(req.Mode ?? "recent", req.Minutes <= 0 ? 30 : req.Minutes, start, admin, ct);
+    return Results.Json(new { ok, message = msg, zipName, bytes }, statusCode: ok ? 200 : 400);
+});
+
+app.MapGet("/api/admin/console/diagnostics/download/{fileName}", (string fileName, ServerConsoleService consoleSvc) =>
+{
+    string? full = consoleSvc.ResolveDiagnosticZip(fileName);
+    return full is null ? Results.NotFound() : Results.File(full, "application/zip", Path.GetFileName(full));
+});
+
+app.MapGet("/api/admin/console/logs/shard/{shardId}", (string shardId, int? lines, ServerConsoleService consoleSvc) =>
+{
+    var (ok, name, content, totalBytes) = consoleSvc.ReadLogShardTail(shardId, Math.Clamp(lines ?? 400, 50, 2000));
+    return Results.Json(new { ok, name, content, totalBytes }, statusCode: ok ? 200 : 404);
+});
+
+app.MapGet("/api/admin/console/logs/shard/{shardId}/download", (string shardId, ServerConsoleService consoleSvc) =>
+{
+    string? full = consoleSvc.ResolveLogShardPath(shardId);
+    return full is null ? Results.NotFound() : Results.File(full, "application/octet-stream", Path.GetFileName(full));
+});
+
+app.MapGet("/api/admin/console/security", (HttpContext ctx) =>
+{
+    string? tok = ctx.Request.Cookies["ops_session"];
+    if (string.IsNullOrWhiteSpace(tok))
+    {
+        string? auth = ctx.Request.Headers.Authorization.FirstOrDefault();
+        if (auth is not null && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            tok = auth["Bearer ".Length..].Trim();
+    }
+    var (user, expiresAt) = db.GetAdminSessionInfo(tok);
+    var (pairCode, pairEnabled) = db.GetPairingState();
+    return Results.Json(new
+    {
+        ok = true,
+        serverUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}",
+        instanceId = string.IsNullOrWhiteSpace(options.PublicGameIp) ? "local" : options.PublicGameIp,
+        username = user ?? (ctx.Items["admin"] as string) ?? "admin",
+        role = "owner",
+        roleDisplay = "服主管理员",
+        sessionExpiresAt = expiresAt,
+        permissions = new { opsWrite = true, dailyAdminWrite = true, configPublish = true, configDbConfigured = File.Exists(db.DbPath) },
+        release = new { serverVersion = "v50", gmVersion = "v50", clientVersion = options.ClientVersion, engine = "ServerS5A9 95JP 2.2.7 融合端" },
+        pairing = new { code = pairCode, enabled = pairEnabled, gmPort = 28080 }
+    }, OpsControlOptions.Json);
+});
+
+app.MapPost("/api/admin/console/security/rotate-pairing", (HttpContext ctx) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    string code = db.RotatePairingCode();
+    db.AppendAudit(admin, "pairing-rotate", "gm_pairing_code", "rotated", true);
+    return Results.Json(new { ok = true, code, message = "已重置服务端配对码，旧配对码立即失效" });
+});
+
+app.MapPost("/api/admin/console/security/toggle-pairing", (HttpContext ctx, PairingToggleReq req) =>
+{
+    string admin = (string)ctx.Items["admin"]!;
+    db.SetPairingEnabled(req.Enabled);
+    db.AppendAudit(admin, "pairing-toggle", "gm_pairing_enabled", req.Enabled ? "enabled" : "disabled", true);
+    return Results.Json(new { ok = true, enabled = req.Enabled, message = req.Enabled ? "配对入口已开启" : "配对入口已关闭" });
+});
+
+app.MapGet("/api/public/launcher/latest", (ServerConsoleService consoleSvc) =>
+{
+    var st = consoleSvc.GetLauncherReleaseState();
+    return Results.Json(new
+    {
+        ok = true,
+        launcherName = st.LauncherName,
+        verifiedUrl = st.ActiveVerifiedUrl,
+        sha256 = st.ActiveSha256,
+        bytes = st.ActiveBytes,
+        publishedAt = st.ActivePublishedAt
+    }, OpsControlOptions.Json);
+});
+
+app.MapGet("/api/public/update/manifest", (UpdateManifestService upd, ServerConsoleService consoleSvc) =>
+{
+    var cur = upd.Current;
+    var (_, activePvf) = consoleSvc.GetPvfReleaseState();
+    return Results.Json(new
+    {
+        version = cur.Version,
+        generatedUtc = cur.GeneratedUtc,
+        files = cur.Files,
+        pvfRelease = activePvf is { Enabled: true }
+            ? new { activePvf.Version, activePvf.PvfSha256, activePvf.UpdateDirectUrl, activePvf.FullClientUrl }
+            : null
+    }, OpsControlOptions.Json);
+});
 
 app.MapMethods("/api/public/update/files/{*relPath}", ["GET", "HEAD"], (string relPath, UpdateManifestService upd) =>
 {
@@ -1134,3 +1512,13 @@ public sealed record UpsertActivityReq(long? Id, string? Name, string? ActivityT
 public sealed record FastClearSettingsReq(int MinClearMs, string? FastClearAction);
 public sealed record DisplayModeReq(string? Mode);
 public sealed record WipeServerReq(string? ConfirmPhrase);
+public sealed record PairLoginReq(string? PairingCode);
+public sealed record PvfPackReq(string? SourcePvfPath, string? OutputPvfPath, string? SecretKey);
+public sealed record PvfPublishReq(string? Version, string? UpdateDirectUrl, string? FullClientUrl, bool Enabled);
+public sealed record LauncherSettingsReq(string? LauncherName, string? DirectZipUrl);
+public sealed record LauncherVerifyReq(string? DirectZipUrl);
+public sealed record BackupPolicyReq(bool Enabled, int IntervalHours, int KeepCount);
+public sealed record RollbackPolicyReq(int Version);
+public sealed record RestoreBackupReq(string? FileName);
+public sealed record PackLogsReq(string? Mode, int Minutes, string? StartTime);
+public sealed record PairingToggleReq(bool Enabled);

@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DNF95 管理中心 · Atelier Server Console v50</title>
+  <link rel="stylesheet" href="/console.css" />
+</head>
+<body>
+
+<div class="console-shell">
+  <!-- Left Navigation Rail -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-gem">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 22 9 18 22 6 22 2 9 12 2"/><circle cx="12" cy="12" r="3"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">DNF95 管理中心</div>
+        <div class="brand-sub">Server Console · v50</div>
+      </div>
+    </div>
+
+    <div class="nav-scroll">
+      <div>
+        <div class="nav-group-label">核心监控</div>
+        <div class="nav-group">
+          <button class="nav-btn active" data-page="overview">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>运维总览</span>
+          </button>
+          <button class="nav-btn" data-page="processes">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            <span>服务进程</span>
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <div class="nav-group-label">发布与资源</div>
+        <div class="nav-group">
+          <button class="nav-btn" data-page="updates">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><polyline points="16 12 12 8 8 12"/><line x1="12" y1="16" x2="12" y2="8"/></svg>
+            <span>服务端更新</span>
+          </button>
+          <button class="nav-btn" data-page="pvf">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>PVF 加密与更新</span>
+          </button>
+          <button class="nav-btn" data-page="launcher">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>登录器发布</span>
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <div class="nav-group-label">灾备与安全</div>
+        <div class="nav-group">
+          <button class="nav-btn" data-page="backups">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            <span>备份与还原</span>
+          </button>
+          <button class="nav-btn" data-page="diagnostics">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>诊断与日志</span>
+          </button>
+          <button class="nav-btn" data-page="security">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>连接与安全</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <a class="gm-switch" href="/" title="切换至账号/邮件/活动/爆率 GM 运营工作台">
+      <span>切换至 GM 运营工作台</span>
+      <span>↗</span>
+    </a>
+
+    <div class="session-box">
+      <div class="session-meta">
+        <div class="session-status"><span class="pulse-dot"></span><span>会话已连接</span></div>
+        <div class="session-sub" id="sbInstance">服主管理员 · --</div>
+      </div>
+      <button class="btn-icon danger" id="btnLogout" title="断开连接 / 退出登录">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Right Main Content -->
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="crumb"><span>服务器运维</span><span>/</span><strong id="crumbTitle">运维总览</strong></div>
+        <div class="live-pill" id="topStatusPill"><span class="pulse-dot"></span><span id="topStatusText">检测中…</span></div>
+      </div>
+      <div class="topbar-right">
+        <div class="instance-chip mono" id="topInstanceChip">实例: --</div>
+        <button class="btn-icon" id="btnGlobalRefresh" title="立即刷新当前页数据">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+        <button class="btn-emergency" id="btnEmergencyStop" title="强制结束当前实例全部游戏服务端进程">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span>紧急停服</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- ==================== PAGE 1: 运维总览 ==================== -->
+      <section class="page active" id="page-overview">
+        <div class="page-head">
+          <div>
+            <div class="page-title">运维总览</div>
+            <div class="page-desc">实时掌握 95 融合服运行状态、宿主机算力负载、健康指标与发布动态。</div>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-sm" id="btnOvRefresh">刷新总览</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card c-emerald">
+            <div class="kpi-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></div>
+            <div>
+              <div class="kpi-label">游戏服务端</div>
+              <div class="kpi-val" id="kpiServerState">--</div>
+              <div class="kpi-sub mono" id="kpiRefreshedAt">最近刷新 --:--:--</div>
+            </div>
+          </div>
+          <div class="kpi-card c-teal">
+            <div class="kpi-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>
+            <div>
+              <div class="kpi-label">在线人数</div>
+              <div class="kpi-val mono" id="kpiOnline">0</div>
+              <div class="kpi-sub">实时会话统计</div>
+            </div>
+          </div>
+          <div class="kpi-card c-indigo">
+            <div class="kpi-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></div>
+            <div>
+              <div class="kpi-label">数据库</div>
+              <div class="kpi-val" id="kpiDbState">--</div>
+              <div class="kpi-sub mono" id="kpiDbSub">SQLite WAL</div>
+            </div>
+          </div>
+          <div class="kpi-card c-gold">
+            <div class="kpi-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></div>
+            <div>
+              <div class="kpi-label">版本与授权</div>
+              <div class="kpi-val sm" id="kpiLicense">永久开源融合版 · v50</div>
+              <div class="kpi-sub mono" id="kpiLicenseSub">最近验证 --</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">服务器资源监控</div>
+            <span class="card-hint mono">每 5 秒自动采样 · 保留最近 60 个样本</span>
+          </div>
+          <div class="tel-metrics">
+            <div class="tel-box">
+              <div class="tel-k">CPU 使用率</div>
+              <div class="tel-v mono" id="telCpu">--%</div>
+              <div class="tel-s">宿主机实时负载</div>
+            </div>
+            <div class="tel-box">
+              <div class="tel-k">物理内存</div>
+              <div class="tel-v mono" id="telMem">--%</div>
+              <div class="tel-s mono" id="telMemSub">可用 -- / 共 --</div>
+            </div>
+            <div class="tel-box">
+              <div class="tel-k">实例所在磁盘</div>
+              <div class="tel-v mono" id="telDisk">-- GiB</div>
+              <div class="tel-s mono" id="telDiskSub">可用 / 共 -- GiB</div>
+            </div>
+            <div class="tel-box">
+              <div class="tel-k">网络 接收 / 发送</div>
+              <div class="tel-v mono" id="telNetRx">-- KiB/s</div>
+              <div class="tel-s mono" id="telNetTx">发送 -- KiB/s</div>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <div class="chart-legend">
+              <span><i class="leg-dot" style="background:var(--gold)"></i>CPU 使用率</span>
+              <span><i class="leg-dot" style="background:var(--teal)"></i>内存使用率</span>
+            </div>
+            <canvas id="telemetryCanvas" style="width:100%;height:100%"></canvas>
+            <div class="chart-tooltip mono" id="chartTip"></div>
+          </div>
+        </div>
+
+        <div class="grid-asymm">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">运行健康</div>
+              <button class="btn btn-sm" id="btnHealthRefresh">刷新</button>
+            </div>
+            <div id="healthHeadline" style="font-size:13.5px;font-weight:600;color:var(--emerald);margin-bottom:10px">检测中…</div>
+            <div class="kv-grid" style="margin-bottom:14px">
+              <div class="kv-row"><span class="k">实例目录</span><span class="v mono" id="healthDir">--</span></div>
+              <div class="kv-row"><span class="k">频道 / 游戏 / 管理端口</span><span class="v mono" id="healthPorts">--</span></div>
+              <div class="kv-row"><span class="k">管理中心监听</span><span class="v mono" id="healthListen">--</span></div>
+              <div class="kv-row"><span class="k">DfoServer PID / 内存</span><span class="v mono" id="healthProc">--</span></div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm" data-jump="processes">服务进程</button>
+              <button class="btn btn-sm" data-jump="diagnostics">查看错误日志</button>
+              <button class="btn btn-sm" data-jump="backups">备份与还原</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">需要关注</div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="kv-row"><span class="k">失败奖励邮件</span><span class="v mono" id="attFailedMails">0</span></div>
+              <div class="kv-row"><span class="k">兑换码启用</span><span class="v mono" id="attCdks">0 / 0</span></div>
+              <div class="kv-row"><span class="k">配对入口</span><span class="v" id="attPairing"><span class="badge ok">已开启</span></span></div>
+            </div>
+            <div class="field-help" style="margin-top:12px">实时聚合自运营控制库，离线时保留最近一次健康快照并明确标注状态。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">最近更新任务</div>
+            <button class="btn btn-sm" data-jump="updates">全部更新 →</button>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>时间</th><th>目标版本</th><th>类型</th><th>结果</th><th>详情</th></tr></thead>
+              <tbody id="ovUpdateRows"><tr><td colspan="5" style="color:var(--text-3)">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 2: 服务进程 ==================== -->
+      <section class="page" id="page-processes">
+        <div class="page-head">
+          <div>
+            <div class="page-title">服务进程与服主 PVF</div>
+            <div class="page-desc">替换主服务端 Script.pvf（自动保留纯净备份），并安全启停 95 融合游戏服务端。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">服主 PVF</div>
+            <span class="badge ok" id="pvfExistsBadge">已提供</span>
+          </div>
+          <div class="field-help" style="margin-bottom:14px">
+            安装包与程序更新包均不覆盖您的自定义 PVF；在此上传新 <code>Script.pvf</code> 会先自动备份原版并校验文件头，同步更新 6 路客户端清单。
+          </div>
+          <div class="kv-grid" style="margin-bottom:16px">
+            <div class="kv-row"><span class="k">PVF 路径</span><span class="v mono" id="pvfPathVal">--</span></div>
+            <div class="kv-row"><span class="k">文件大小</span><span class="v mono" id="pvfSizeVal">--</span></div>
+            <div class="kv-row"><span class="k">SHA256 校验指纹</span><span class="v mono" id="pvfShaVal">--</span></div>
+            <div class="kv-row"><span class="k">最后修改时间</span><span class="v mono" id="pvfMtimeVal">--</span></div>
+          </div>
+          <input type="file" id="inpPvfFile" accept=".pvf" style="display:none" />
+          <div class="btn-row">
+            <button class="btn btn-gold" id="btnReplacePvf">选择 PVF 并备份替换</button>
+            <button class="btn" id="btnRefreshPvf">刷新 PVF 状态</button>
+          </div>
+          <div class="upload-bar" id="pvfUploadBar">
+            <div style="display:flex;justify-content:space-between;font-size:12px"><span id="pvfUploadText">上传中…</span><span class="mono" id="pvfUploadPct">0%</span></div>
+            <div class="u-track"><div class="u-fill" id="pvfUploadFill"></div></div>
+          </div>
+          <div class="field-help" style="margin-top:10px">提示：可先替换 PVF，再点击下方「安全停服」与「一键启动」使新资源正式生效。</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">服务进程</div>
+            <span class="badge muted" id="procStateBadge">--</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:14px 16px;border-radius:10px;background:rgba(255,255,255,0.025);border:1px solid var(--border)">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:#fff">95 融合游戏服务端 (DfoServer)</div>
+              <div class="mono" style="font-size:12px;color:var(--text-3);margin-top:4px" id="procExePath">--</div>
+              <div style="font-size:12.5px;color:var(--text-2);margin-top:6px" id="procDetailLine">--</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-gold" id="btnProcStart">一键启动</button>
+              <button class="btn" id="btnProcRestart">平滑重启</button>
+              <button class="btn btn-danger" id="btnProcStop">安全停服</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 3: 服务端更新 ==================== -->
+      <section class="page" id="page-updates">
+        <div class="page-head">
+          <div>
+            <div class="page-title">服务端更新</div>
+            <div class="page-desc">上传新版服务端压缩包（自动保留数据库与 PVF），并查看历次发布与升级记录。</div>
+          </div>
+          <button class="btn btn-sm" id="btnRefreshTasks">刷新记录</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">部署服务端更新包</div>
+            <span class="badge gold" id="updCurVerBadge">当前版本 v50</span>
+          </div>
+          <div class="grid-2" style="margin-bottom:14px">
+            <div class="field">
+              <label for="inpUpdVersion">目标版本标签</label>
+              <input class="input mono" id="inpUpdVersion" placeholder="例如 v50.1 或 20261202-hotfix" />
+            </div>
+            <div class="field">
+              <label>服务端更新压缩包（.tar.gz / .zip）</label>
+              <input type="file" id="inpUpdArchive" accept=".tar.gz,.tgz,.zip" style="display:none" />
+              <div class="btn-row">
+                <button class="btn btn-gold" id="btnUploadSrvUpdate">选择更新包并安全部署</button>
+                <span class="field-help" style="margin:0">更新过程自动备份原程序、保留 data/ 与 Script.pvf</span>
+              </div>
+            </div>
+          </div>
+          <div class="upload-bar" id="srvUpdBar">
+            <div style="display:flex;justify-content:space-between;font-size:12px"><span id="srvUpdText">正在上传并部署…</span><span class="mono" id="srvUpdPct">0%</span></div>
+            <div class="u-track"><div class="u-fill" id="srvUpdFill"></div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">全部更新任务记录</div>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>时间</th><th>目标版本</th><th>类型</th><th>结果</th><th>详情</th></tr></thead>
+              <tbody id="allUpdateRows"><tr><td colspan="5" style="color:var(--text-3)">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 4: PVF 加密与更新 ==================== -->
+      <section class="page" id="page-pvf">
+        <div class="page-head">
+          <div>
+            <div class="page-title">PVF 加密与更新</div>
+            <div class="page-desc">生成玩家端更新 ZIP、计算 SHA256 指纹，支持内置 6 路高速分发或外链网盘直链发布。</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">玩家 PVF 打包与加密</div>
+            </div>
+            <div class="field">
+              <label for="inpPvfSrc">源 PVF 路径（服务端原版 PVF）</label>
+              <input class="input mono" id="inpPvfSrc" />
+            </div>
+            <div class="field">
+              <label for="inpPvfOut">输出文件路径</label>
+              <input class="input mono" id="inpPvfOut" />
+            </div>
+            <div class="field">
+              <label for="inpPvfKey">保护密钥（95JP 标准原生直读留空）</label>
+              <input class="input mono" id="inpPvfKey" placeholder="留空生成标准兼容包（推荐，95JP 客户端直接加载）" />
+              <div class="field-help">服务端继续使用原 PVF；重复生成会替换旧输出与同名 ZIP。新版本在点击「确认发布」前不会影响玩家。</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-gold" id="btnPackPvf">打包并生成更新 ZIP</button>
+              <button class="btn" id="btnDownloadPvfZip" style="display:none">下载已生成 ZIP</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">发布草稿</div>
+            </div>
+            <div class="kv-row" style="margin-bottom:10px"><span class="k">输出更新包</span><span class="v mono" id="draftZipPath" style="font-size:11.5px">--</span></div>
+            <div class="kv-row" style="margin-bottom:14px"><span class="k">PVF SHA256</span><span class="v mono" id="draftPvfSha" style="font-size:11.5px">--</span></div>
+
+            <div class="field">
+              <label for="inpPvfVer">PVF 版本号</label>
+              <input class="input mono" id="inpPvfVer" placeholder="例如 95-20261202-1" />
+            </div>
+            <div class="field">
+              <label for="inpPvfUrl">更新包下载直链（留空则走内置 6 路高速分发）</label>
+              <input class="input mono" id="inpPvfUrl" placeholder="可选：网盘直链或留空使用本机 /api/public/update/files/Script.pvf" />
+            </div>
+            <div class="field">
+              <label for="inpFullClientUrl">完整客户端下载直链（可选）</label>
+              <input class="input mono" id="inpFullClientUrl" placeholder="可选：完整客户端下载链接" />
+            </div>
+            <div class="field">
+              <label class="chk-row"><input type="checkbox" id="chkPvfEnabled" checked /><span>启用 PVF 校验与客户端自动更新</span></label>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="btnSavePvfDraft">保存本机草稿</button>
+              <button class="btn btn-gold" id="btnPublishPvf">确认发布</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">当前生效版本</div>
+            <div class="btn-row">
+              <button class="btn btn-sm" id="btnLoadActivePvf">载入当前发布到草稿</button>
+              <button class="btn btn-sm" id="btnRefreshPvfRel">刷新当前发布</button>
+            </div>
+          </div>
+          <div id="activePvfBox" class="empty-box">尚未发布正式版本（当前默认通过内置 6 路清单分发 Script.pvf）</div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 5: 登录器发布 ==================== -->
+      <section class="page" id="page-launcher">
+        <div class="page-head">
+          <div>
+            <div class="page-title">登录器发布</div>
+            <div class="page-desc">自定义玩家登录器名称、一键生成配套登录器 ZIP，并对外部下载直链进行实时下载校验与发布。</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">玩家登录器</div>
+              <span class="badge ok" id="lncBaseBadge">基础模板就绪</span>
+            </div>
+            <div class="field-help" style="margin-bottom:14px">
+              服务端或启动器升级后，可在此一键生成带自定义名称的配套登录器 ZIP；上传网盘后填入直链，经后台校验通过即正式发布。
+            </div>
+            <div class="field">
+              <label for="inpLauncherName">生成的登录器名称（输出自动追加 .exe）</label>
+              <input class="input" id="inpLauncherName" placeholder="95轮回登录器" />
+            </div>
+            <div class="field">
+              <label for="inpLauncherUrl">登录器 ZIP 下载直链</label>
+              <input class="input mono" id="inpLauncherUrl" placeholder="https://..." />
+              <div class="field-help">上传管理中心生成的玩家登录器 ZIP 后填入直链，后台将真实下载并校验压缩包完整性与 SHA256。</div>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="btnSaveLauncher">保存设置</button>
+              <button class="btn btn-emerald" id="btnGenLauncher">生成配套登录器包</button>
+              <button class="btn btn-gold" id="btnVerifyLauncher">验证直链并发布</button>
+            </div>
+            <div id="lncGenBox" style="margin-top:14px;display:none"></div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:16px">
+            <div class="card" style="margin-bottom:0">
+              <div class="card-head">
+                <div class="card-title">检查状态</div>
+                <span class="badge muted" id="lncCheckBadge">空闲</span>
+              </div>
+              <div id="lncCheckBody" style="font-size:13px;color:var(--text-2);line-height:1.7">暂无正在执行的直链验证任务。</div>
+            </div>
+
+            <div class="card" style="margin-bottom:0">
+              <div class="card-head">
+                <div class="card-title">当前发布</div>
+              </div>
+              <div id="lncActiveBody" class="empty-box">尚未通过直链验证发布外部登录器更新包</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 6: 备份与还原 ==================== -->
+      <section class="page" id="page-backups">
+        <div class="page-head">
+          <div>
+            <div class="page-title">备份与还原</div>
+            <div class="page-desc">SQLite 在线热备份（WAL 零损坏）、自动备份策略版本管理与回滚、外部备份导入及带安全快照的覆盖还原。</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">数据库自动备份（共享配置）</div>
+              <span class="badge gold mono" id="bakDraftRev">草稿修订 1</span>
+            </div>
+            <div class="field">
+              <label class="chk-row"><input type="checkbox" id="chkAutoBak" /><span>启用自动备份</span></label>
+            </div>
+            <div class="grid-2" style="margin-bottom:12px">
+              <div class="field">
+                <label for="inpBakHours">间隔（小时）</label>
+                <input class="input mono" id="inpBakHours" type="number" min="1" max="168" value="1" />
+              </div>
+              <div class="field">
+                <label for="inpBakKeep">保留份数</label>
+                <input class="input mono" id="inpBakKeep" type="number" min="1" max="200" value="20" />
+              </div>
+            </div>
+            <div class="btn-row" style="margin-bottom:14px">
+              <button class="btn btn-gold" id="btnBakSavePreview">保存草稿并预览发布</button>
+              <button class="btn btn-sm" id="btnBakReloadDraft">重新读取共享草稿</button>
+              <button class="btn btn-sm" id="btnBakRebuildDraft">用当前生效值重建草稿</button>
+            </div>
+            <div class="kv-row" style="margin-bottom:8px"><span class="k">当前生效</span><span class="v mono" id="bakEffectiveStr">--</span></div>
+            <div class="kv-row" style="margin-bottom:8px"><span class="k">下一次执行</span><span class="v mono" id="bakNextStr">--</span></div>
+            <div class="kv-row"><span class="k">备份目录</span><span class="v mono" id="bakDirStr" style="font-size:11.5px">--</span></div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:16px">
+            <div class="card" style="margin-bottom:0">
+              <div class="card-head">
+                <div class="card-title">备份策略版本与回滚</div>
+              </div>
+              <div id="bakPolicyVersions"><div class="empty-box">尚未发布备份策略版本</div></div>
+              <div class="field-help" style="margin-top:8px">这里回滚的是自动备份策略配置，不会还原或删除数据库内容。</div>
+            </div>
+
+            <div class="card" style="margin-bottom:0">
+              <div class="card-head">
+                <div class="card-title">恢复进度与结果</div>
+                <button class="btn btn-sm" id="btnRefreshRestore">刷新恢复状态</button>
+              </div>
+              <div id="restoreStatusBox" style="font-size:13px;color:var(--text-2)">暂无恢复任务</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">备份与覆盖还原</div>
+            <div class="btn-row">
+              <input type="file" id="inpImportBak" accept=".zip" style="display:none" />
+              <button class="btn btn-sm" id="btnRefreshBaks">刷新</button>
+              <button class="btn btn-sm" id="btnImportBak">选择数据库压缩包</button>
+              <button class="btn btn-gold btn-sm" id="btnRunBackupNow">立即备份</button>
+            </div>
+          </div>
+          <div class="banner warn">
+            覆盖还原会安全停止游戏服务端并覆盖当前数据库，期间玩家无法登录。还原前系统会自动为当前数据库创建 <strong>pre_restore</strong> 安全快照。导入外部 ZIP 须包含 <code>meta.json</code> 与 <code>game.db</code>（不超过 8 GiB）。
+          </div>
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>备份文件</th><th>大小</th><th>创建时间</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody id="bakRows"><tr><td colspan="4" style="color:var(--text-3)">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 7: 诊断与日志 ==================== -->
+      <section class="page" id="page-diagnostics">
+        <div class="page-head">
+          <div>
+            <div class="page-title">诊断与日志</div>
+            <div class="page-desc">一键按时间窗口收集服务端、运维后台、审计与系统日志并打包下载，或在线实时查阅日志分片。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">一键日志打包</div>
+          </div>
+          <div class="btn-row" style="margin-bottom:16px">
+            <button class="btn btn-gold" id="btnPack24h">打包最近一天日志</button>
+            <button class="btn" id="btnPack1h">打包最近一小时日志</button>
+            <div style="display:inline-flex;align-items:center;gap:8px;margin-left:8px">
+              <input class="input mono" id="inpPackMins" type="number" value="30" min="1" max="1440" style="width:90px;height:36px" />
+              <button class="btn" id="btnPackMins">打包最近指定分钟日志</button>
+            </div>
+          </div>
+          <div class="grid-2" style="align-items:end;margin-bottom:14px">
+            <div class="field" style="margin:0">
+              <label for="inpPackStart">起始时间（本机时间）</label>
+              <input class="input mono" id="inpPackStart" type="datetime-local" />
+            </div>
+            <div style="display:flex;gap:10px;align-items:flex-end">
+              <div class="field" style="margin:0;width:130px">
+                <label for="inpPackDur">持续分钟数</label>
+                <input class="input mono" id="inpPackDur" type="number" value="30" min="1" max="1440" />
+              </div>
+              <button class="btn" id="btnPackRange">打包指定时间段日志</button>
+            </div>
+          </div>
+          <div class="banner info" style="margin-bottom:0">
+            无需停服即可收集运行中的日志（含 DfoServer 控制台缓冲、server.jsonl、GM 审计、深渊流水与宿主机监控快照）；生成的诊断 ZIP 保存于服务端 <code>diagnostics</code> 目录，超过 24 小时自动清理。
+          </div>
+        </div>
+
+        <div class="card" id="diagZipsCard" style="display:none">
+          <div class="card-head">
+            <div class="card-title">已生成的诊断压缩包</div>
+            <button class="btn btn-sm" id="btnRefreshDiag1">刷新</button>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>诊断包文件</th><th>大小</th><th>生成时间</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody id="diagZipRows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">服务端日志分片</div>
+            <button class="btn btn-sm" id="btnRefreshLogs">刷新文件</button>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody id="logShardRows"><tr><td colspan="4" style="color:var(--text-3)">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== PAGE 8: 连接与安全 ==================== -->
+      <section class="page" id="page-security">
+        <div class="page-head">
+          <div>
+            <div class="page-title">连接与安全</div>
+            <div class="page-desc">查看当前运维会话权限、发行版本、GM 配对码管理与管理员密码安全。</div>
+          </div>
+          <button class="btn btn-sm" id="btnRefreshSec">刷新</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><div class="card-title">当前连接</div></div>
+            <div style="display:flex;flex-direction:column;gap:9px">
+              <div class="kv-row"><span class="k">服务器</span><span class="v mono" id="secServer">--</span></div>
+              <div class="kv-row"><span class="k">实例标识</span><span class="v mono" id="secInstance">--</span></div>
+              <div class="kv-row"><span class="k">会话到期</span><span class="v mono" id="secExpires">--</span></div>
+              <div class="kv-row"><span class="k">当前角色</span><span class="v" id="secRole">owner · 服主管理员</span></div>
+              <div class="kv-row"><span class="k">运维写入 / 日常管理 / 配置发布</span><span class="v"><span class="badge ok">全部允许</span></span></div>
+              <div class="kv-row"><span class="k">配置版本数据库</span><span class="v" id="secDbCfg"><span class="badge ok">已配置</span></span></div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:16px">
+            <div class="card" style="margin-bottom:0">
+              <div class="card-head"><div class="card-title">发行版本</div></div>
+              <div style="display:flex;flex-direction:column;gap:9px">
+                <div class="kv-row"><span class="k">服务端发行版本</span><span class="v mono" id="secSrvVer">v50</span></div>
+                <div class="kv-row"><span class="k">配套 GM 版本</span><span class="v mono" id="secGmVer">v50</span></div>
+                <div class="kv-row"><span class="k">融合引擎与资源</span><span class="v mono" id="secEngine">--</span></div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:0">
+              <div class="card-head">
+                <div class="card-title">GM 首次连接配对码</div>
+                <label class="chk-row" style="font-size:12px"><input type="checkbox" id="chkPairingEnabled" checked /><span>配对入口</span></label>
+              </div>
+              <div class="pair-box" style="margin-bottom:12px">
+                <span class="pair-code" id="secPairCode">----------------</span>
+                <button class="btn btn-gold btn-sm" id="btnCopyPair">复制配对码</button>
+                <button class="btn btn-sm" id="btnRotatePair">重置</button>
+              </div>
+              <div class="field-help">在桌面管理中心或 GM 端填写服务器地址与配对码即可免密配对；重置配对码后旧码立即失效。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">连接与配对安全 · 修改管理员密码</div></div>
+          <div class="grid-2">
+            <div class="field-help" style="font-size:12.5px;line-height:1.85">
+              • 游戏核心 GM 协议口（<code>127.0.0.1:23102 / 23103</code>）仅监听本机回环，外网无法直连绕过鉴权。<br/>
+              • 所有运维写入、停服、PVF 替换、数据库还原均需有效会话令牌并实时记入 <code>ops_audit_log</code>。<br/>
+              • 建议在正式公测前修改默认管理员密码，并定期重置 GM 配对码。
+            </div>
+            <div>
+              <div class="grid-2" style="margin-bottom:10px">
+                <div class="field" style="margin:0"><label for="inpOldPwd">旧密码</label><input class="input" id="inpOldPwd" type="password" /></div>
+                <div class="field" style="margin:0"><label for="inpNewPwd">新密码（至少 6 位）</label><input class="input" id="inpNewPwd" type="password" /></div>
+              </div>
+              <button class="btn btn-gold btn-sm" id="btnChangePwd">修改管理员密码</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- Login Overlay (Admin Password OR Pairing Code) -->
+<div class="login-overlay" id="loginOverlay">
+  <div class="login-panel">
+    <div style="display:flex;align-items:center;gap:12px">
+      <div class="brand-gem">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 22 9 18 22 6 22 2 9 12 2"/><circle cx="12" cy="12" r="3"/></svg>
+      </div>
+      <div>
+        <div class="brand-title" style="font-size:18px">DNF95 管理中心</div>
+        <div class="brand-sub">Atelier Server Console · v50</div>
+      </div>
+    </div>
+
+    <div class="login-tabs">
+      <button class="login-tab active" data-lmode="pwd" type="button">管理员账号</button>
+      <button class="login-tab" data-lmode="pair" type="button">配对码直连</button>
+    </div>
+
+    <div id="loginPwdPane">
+      <div class="field"><label for="lUser">管理员账号</label><input class="input" id="lUser" value="admin" /></div>
+      <div class="field"><label for="lPwd">登录密码</label><input class="input" id="lPwd" type="password" placeholder="请输入管理员密码" /></div>
+      <button class="btn btn-gold" id="btnDoLogin" style="width:100%;height:42px;margin-top:6px">进入运维中心</button>
+    </div>
+
+    <div id="loginPairPane" style="display:none">
+      <div class="field"><label for="lPairCode">服务端 16 位配对码</label><input class="input mono" id="lPairCode" placeholder="输入服务端配对码" style="letter-spacing:2px;text-transform:uppercase" /></div>
+      <button class="btn btn-gold" id="btnDoPairLogin" style="width:100%;height:42px;margin-top:6px">配对并连接</button>
+    </div>
+    <div id="loginErr" style="margin-top:10px;font-size:12px;color:var(--rose);min-height:18px;text-align:center"></div>
+  </div>
+</div>
+
+<!-- Generic Modal -->
+<div class="modal-mask" id="modalMask">
+  <div class="modal-card" id="modalCard">
+    <div class="modal-head">
+      <h3 id="modalTitle">确认</h3>
+      <button class="btn-icon" id="modalClose" style="width:28px;height:28px">×</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/console.js"></script>
+</body>
+</html>

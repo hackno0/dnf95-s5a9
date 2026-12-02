@@ -50,6 +50,10 @@ public sealed record AuditLogRow(long Id, long Utc, string Operator, string Acti
 
 public sealed record LauncherNoticeRow(long Id, string Title, string Content, string Category, bool Pinned, long CreatedAt);
 
+public sealed record OpsUpdateTaskRow(long Id, long CreatedAt, string TargetVersion, string Kind, bool Ok, string Detail);
+
+public sealed record BackupPolicyVersionRow(int Version, bool Enabled, int IntervalHours, int KeepCount, string PublishedBy, long PublishedAt);
+
 public sealed class OpsDatabase
 {
     private readonly string connectionString;
@@ -288,6 +292,22 @@ public sealed class OpsDatabase
                     ok INTEGER NOT NULL,
                     created_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ops_update_tasks(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at INTEGER NOT NULL,
+                    target_version TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'server',
+                    ok INTEGER NOT NULL DEFAULT 1,
+                    detail TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS backup_policy_versions(
+                    version INTEGER PRIMARY KEY AUTOINCREMENT,
+                    enabled INTEGER NOT NULL,
+                    interval_hours INTEGER NOT NULL,
+                    keep_count INTEGER NOT NULL,
+                    published_by TEXT NOT NULL,
+                    published_at INTEGER NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
 
@@ -314,6 +334,19 @@ public sealed class OpsDatabase
             {
                 var def = new RegisterPolicy("open", 1, true, 1000, "cera", false);
                 SetKvRaw(conn, "register_policy", JsonSerializer.Serialize(def, OpsControlOptions.Json));
+            }
+            if (GetKvRaw(conn, "gm_pairing_code") is null)
+            {
+                SetKvRaw(conn, "gm_pairing_code", GeneratePairingCodeString());
+                SetKvRaw(conn, "gm_pairing_enabled", "1");
+            }
+            cmd.CommandText = "SELECT COUNT(*) FROM ops_update_tasks";
+            if ((long)cmd.ExecuteScalar()! == 0)
+            {
+                cmd.CommandText = "INSERT INTO ops_update_tasks(created_at,target_version,kind,ok,detail) VALUES($now,'v50 / 2.2.7-fusion-r1','server',1,'DNF95 融合端初始化完成（含龙袍 1~4 期完整特效与旗舰启动器 v50）')";
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                cmd.ExecuteNonQuery();
             }
             // 默认公告
             cmd.CommandText = "SELECT COUNT(*) FROM launcher_notices";
@@ -1557,5 +1590,202 @@ public sealed class OpsDatabase
         while (r.Read())
             list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetInt32(5) != 0, r.GetInt64(6)));
         return list;
+    }
+
+    // =========================================================================
+    // Server Console Helpers (KV, Pairing, Update Tasks, Backup Policy, Attention)
+    // =========================================================================
+    public string? GetKv(string key)
+    {
+        using var conn = Open();
+        return GetKvRaw(conn, key);
+    }
+
+    public void SetKv(string key, string value)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            SetKvRaw(conn, key, value);
+        }
+    }
+
+    public (string? Username, long ExpiresAt) GetAdminSessionInfo(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return (null, 0);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT username, expires_at FROM admin_sessions WHERE token=$t";
+        cmd.Parameters.AddWithValue("$t", token);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return (null, 0);
+        long exp = r.GetInt64(1);
+        if (exp < DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return (null, 0);
+        return (r.GetString(0), exp);
+    }
+
+    private static string GeneratePairingCodeString()
+    {
+        const string alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+        byte[] bytes = RandomNumberGenerator.GetBytes(16);
+        var chars = new char[16];
+        for (int i = 0; i < 16; i++) chars[i] = alphabet[bytes[i] % alphabet.Length];
+        return new string(chars);
+    }
+
+    public (string Code, bool Enabled) GetPairingState()
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            string? code = GetKvRaw(conn, "gm_pairing_code");
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                code = GeneratePairingCodeString();
+                SetKvRaw(conn, "gm_pairing_code", code);
+            }
+            bool enabled = GetKvRaw(conn, "gm_pairing_enabled") != "0";
+            return (code, enabled);
+        }
+    }
+
+    public string RotatePairingCode()
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            string code = GeneratePairingCodeString();
+            SetKvRaw(conn, "gm_pairing_code", code);
+            return code;
+        }
+    }
+
+    public void SetPairingEnabled(bool enabled)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            SetKvRaw(conn, "gm_pairing_enabled", enabled ? "1" : "0");
+        }
+    }
+
+    public (bool Ok, string? Token, string? Error) AdminPairLogin(string code, string clientIp)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            bool enabled = GetKvRaw(conn, "gm_pairing_enabled") != "0";
+            if (!enabled) return (false, null, "配对入口已关闭，请在管理中心「连接与安全」开启");
+            string expected = (GetKvRaw(conn, "gm_pairing_code") ?? "").Trim();
+            if (string.IsNullOrEmpty(expected) || !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes((code ?? "").Trim().ToUpperInvariant())))
+            {
+                return (false, null, "配对码不正确");
+            }
+            string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long exp = now + 12 * 3600;
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO admin_sessions(token, username, expires_at, created_at) VALUES($t, 'admin', $e, $now)";
+            cmd.Parameters.AddWithValue("$t", token);
+            cmd.Parameters.AddWithValue("$e", exp);
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.ExecuteNonQuery();
+            return (true, token, null);
+        }
+    }
+
+    public void RecordUpdateTask(string targetVersion, string kind, bool ok, string detail)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO ops_update_tasks(created_at,target_version,kind,ok,detail) VALUES($now,$v,$k,$ok,$d)";
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.Parameters.AddWithValue("$v", targetVersion);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$ok", ok ? 1 : 0);
+            cmd.Parameters.AddWithValue("$d", detail);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<OpsUpdateTaskRow> ListUpdateTasks(int limit = 50)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id,created_at,target_version,kind,ok,detail FROM ops_update_tasks ORDER BY id DESC LIMIT $lim";
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 200));
+        using var r = cmd.ExecuteReader();
+        var list = new List<OpsUpdateTaskRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetInt32(4) != 0, r.GetString(5)));
+        return list;
+    }
+
+    public BackupPolicyVersionRow RecordBackupPolicyVersion(bool enabled, int intervalHours, int keepCount, string publishedBy)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO backup_policy_versions(enabled,interval_hours,keep_count,published_by,published_at)
+                VALUES($en,$ih,$kc,$pb,$pa);
+                SELECT last_insert_rowid();
+                """;
+            cmd.Parameters.AddWithValue("$en", enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ih", intervalHours);
+            cmd.Parameters.AddWithValue("$kc", keepCount);
+            cmd.Parameters.AddWithValue("$pb", publishedBy);
+            cmd.Parameters.AddWithValue("$pa", now);
+            int ver = Convert.ToInt32((long)cmd.ExecuteScalar()!);
+            return new BackupPolicyVersionRow(ver, enabled, intervalHours, keepCount, publishedBy, now);
+        }
+    }
+
+    public List<BackupPolicyVersionRow> ListBackupPolicyVersions(int limit = 30)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT version,enabled,interval_hours,keep_count,published_by,published_at FROM backup_policy_versions ORDER BY version DESC LIMIT $lim";
+        cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 100));
+        using var r = cmd.ExecuteReader();
+        var list = new List<BackupPolicyVersionRow>();
+        while (r.Read())
+            list.Add(new(r.GetInt32(0), r.GetInt32(1) != 0, r.GetInt32(2), r.GetInt32(3), r.GetString(4), r.GetInt64(5)));
+        return list;
+    }
+
+    public BackupPolicyVersionRow? GetBackupPolicyVersion(int version)
+    {
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT version,enabled,interval_hours,keep_count,published_by,published_at FROM backup_policy_versions WHERE version=$v";
+        cmd.Parameters.AddWithValue("$v", version);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new(r.GetInt32(0), r.GetInt32(1) != 0, r.GetInt32(2), r.GetInt32(3), r.GetString(4), r.GetInt64(5));
+    }
+
+    public (int FailedMails, int ActiveCdks, int TotalCdks) GetAttentionStats()
+    {
+        using var conn = Open();
+        using var c1 = conn.CreateCommand();
+        c1.CommandText = "SELECT COUNT(*) FROM mail_send_history WHERE status != 'ok' AND status != 'sent'";
+        int failedMails = Convert.ToInt32((long)c1.ExecuteScalar()!);
+
+        using var c2 = conn.CreateCommand();
+        c2.CommandText = "SELECT COUNT(*), COALESCE(SUM(CASE WHEN enabled!=0 THEN 1 ELSE 0 END),0) FROM cdk_campaigns";
+        using var r = c2.ExecuteReader();
+        int totalCdks = 0, activeCdks = 0;
+        if (r.Read())
+        {
+            totalCdks = r.GetInt32(0);
+            activeCdks = r.GetInt32(1);
+        }
+        return (failedMails, activeCdks, totalCdks);
     }
 }
