@@ -103,6 +103,24 @@ struct FruitSharedState {
     bool spinInFlight = false;
     bool spinResultReady = false;
     FruitSpinResponse pendingSpin;
+
+    // Dragon Robe 1~4期 城镇交互按钮实时状态
+    struct DragonState {
+        bool initialized = false;
+        bool enabled = false;
+        bool inTown = false;
+        bool eligible = false;
+        int period = 1;
+        std::wstring displayName;
+        bool summonActive = false;
+        bool rideActive = false;
+        bool townBattleForm = false;
+        std::wstring leftIdleLabel = L"召唤";
+        std::wstring leftActiveLabel = L"解除\n召唤";
+        std::wstring rightIdleLabel = L"骑乘";
+        std::wstring rightActiveLabel = L"解除\n骑乘";
+        bool actionInFlight = false;
+    } dragon;
 };
 
 extern const FruitTileInfo kFruitBoard[24];
@@ -114,7 +132,10 @@ extern const int kBetSteps[4];
 int BetSymbolIndexFromKey(const std::string& key);
 
 void FruitNetInit(FruitSharedState* state, std::atomic<bool>* uiDirty);
+void FruitNetSetDragonDirty(std::atomic<bool>* dragonDirty);
 void FruitNetShutdown();
 void FruitNetRequestRefreshState();
 void FruitNetRequestLeaderboard(const std::string& period, const std::string& mode);
 void FruitNetRequestSpin(const std::wstring& charName, const int bets[8]);
+void FruitNetPollDragonState();
+void FruitNetTriggerDragonAction(const std::string& action);

@@ -108,17 +108,8 @@ struct UiRuntime {
     bool skipAnim = false;
     int activeTab = 1; // 0=本局结算, 1=排行榜
 
-    // HUD 活动栏图标位置（像素坐标，支持 Ctrl+左键拖动微调并写入 FruitMachine.ini）
     int lastBackbufW = 1024;
     int lastBackbufH = 576;
-    int iconUserDx = 0;
-    int iconUserDy = 0;
-    RECT iconRect{};
-    bool iconHover = false;
-    bool iconDragging = false;
-    POINT iconDragStart{};
-    int iconDragOrigDx = 0;
-    int iconDragOrigDy = 0;
 
     // 面板屏幕映射矩形（在 backbuffer 坐标系内）
     float panelScreenX = 92.0f;
@@ -155,14 +146,8 @@ struct UiRuntime {
     // GDI+ 缓存位图 & D3D9 动态纹理
     Bitmap* cachedBoardBmp = nullptr;
     Bitmap* panelBmp = nullptr;
-    Bitmap* iconBmp = nullptr;
-    Bitmap* tooltipBmp = nullptr;
 
     IDirect3DTexture9* panelTex = nullptr;
-    IDirect3DTexture9* iconTex = nullptr;
-    IDirect3DTexture9* tooltipTex = nullptr;
-    bool iconUploaded = false;
-    bool tooltipUploaded = false;
     bool panelUploaded = false;
 };
 
@@ -179,17 +164,12 @@ std::wstring GetIniPath() {
 
 void LoadUserPrefs() {
     std::wstring ini = GetIniPath();
-    g_ui.iconUserDx = GetPrivateProfileIntW(L"HudIcon", L"OffsetX", 0, ini.c_str());
-    g_ui.iconUserDy = GetPrivateProfileIntW(L"HudIcon", L"OffsetY", 0, ini.c_str());
     g_ui.skipAnim = GetPrivateProfileIntW(L"Prefs", L"SkipAnim", 0, ini.c_str()) != 0;
     g_ui.sfx.muted = GetPrivateProfileIntW(L"Prefs", L"Muted", 0, ini.c_str()) != 0;
 }
 
 void SaveUserPrefs() {
     std::wstring ini = GetIniPath();
-    wchar_t buf[32];
-    swprintf(buf, 32, L"%d", g_ui.iconUserDx); WritePrivateProfileStringW(L"HudIcon", L"OffsetX", buf, ini.c_str());
-    swprintf(buf, 32, L"%d", g_ui.iconUserDy); WritePrivateProfileStringW(L"HudIcon", L"OffsetY", buf, ini.c_str());
     WritePrivateProfileStringW(L"Prefs", L"SkipAnim", g_ui.skipAnim ? L"1" : L"0", ini.c_str());
     WritePrivateProfileStringW(L"Prefs", L"Muted", g_ui.sfx.muted ? L"1" : L"0", ini.c_str());
 }
@@ -464,54 +444,6 @@ void BuildStaticBoardCache() {
             DrawTextAligned(g, mTxt, multFont, RectF(r.X, r.Y + r.Height - 15.5f, r.Width, 15.0f), Color(255, 255, 227, 148));
         }
     }
-}
-
-// === 构建图二风格的活动图标栏「水果机」原生态图标（64x64 超采样） ===
-void BuildHudIconBitmap() {
-    delete g_ui.iconBmp;
-    g_ui.iconBmp = new Bitmap(64, 64, PixelFormat32bppARGB);
-    Graphics g(g_ui.iconBmp);
-    g.Clear(Color(0, 0, 0, 0));
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-
-    // DNF 活动栏风格方形圆角金属微徽章（与 E / 周 / 月 同尺寸同质感）
-    FillGradRoundRect(g, 3, 3, 58, 58, 10,
-                      Color(255, 190, 42, 48), Color(255, 92, 16, 26), Color(255, 248, 206, 92), 3.2f);
-    FillGradRoundRect(g, 7, 7, 50, 50, 7,
-                      Color(110, 255, 232, 150), Color(25, 255, 180, 70), Color(90, 255, 240, 180), 1.2f);
-
-    // 醒目双樱桃矢量图案
-    Pen stem(Color(255, 110, 245, 145), 3.6f);
-    stem.SetStartCap(LineCapRound); stem.SetEndCap(LineCapRound);
-    g.DrawBezier(&stem, 22.0f, 34.0f, 23.0f, 15.0f, 34.0f, 13.0f, 40.0f, 12.0f);
-    g.DrawBezier(&stem, 42.0f, 36.0f, 43.0f, 21.0f, 42.0f, 15.0f, 40.0f, 12.0f);
-
-    SolidBrush leaf(Color(255, 74, 222, 128));
-    g.FillEllipse(&leaf, 37.0f, 9.0f, 15.0f, 8.0f);
-
-    LinearGradientBrush c1(PointF(10, 28), PointF(32, 52), Color(255, 255, 120, 120), Color(255, 205, 18, 28));
-    LinearGradientBrush c2(PointF(30, 30), PointF(54, 54), Color(255, 255, 105, 105), Color(255, 185, 14, 24));
-    Pen cRim(Color(255, 72, 6, 10), 2.2f);
-    g.FillEllipse(&c1, 11.0f, 29.0f, 22.0f, 22.0f);
-    g.DrawEllipse(&cRim, 11.0f, 29.0f, 22.0f, 22.0f);
-    g.FillEllipse(&c2, 30.0f, 31.0f, 22.0f, 22.0f);
-    g.DrawEllipse(&cRim, 30.0f, 31.0f, 22.0f, 22.0f);
-
-    SolidBrush shine(Color(225, 255, 255, 255));
-    g.FillEllipse(&shine, 15.5f, 33.5f, 6.0f, 6.0f);
-    g.FillEllipse(&shine, 34.5f, 35.5f, 6.0f, 6.0f);
-
-    // 构建悬浮 Tooltip 位图
-    delete g_ui.tooltipBmp;
-    g_ui.tooltipBmp = new Bitmap(168, 28, PixelFormat32bppARGB);
-    Graphics tg(g_ui.tooltipBmp);
-    tg.Clear(Color(0, 0, 0, 0));
-    tg.SetSmoothingMode(SmoothingModeAntiAlias);
-    tg.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    FillGradRoundRect(tg, 1, 1, 166, 26, 4, Color(235, 16, 28, 44), Color(240, 9, 16, 26), Color(255, 217, 165, 62), 1.2f);
-    Font tf(L"Microsoft YaHei UI", 12.0f, FontStyleBold, UnitPixel);
-    DrawTextAligned(tg, L"幸运水果机 (点击打开)", tf, RectF(0, 0, 168, 28), Color(255, 255, 232, 162));
 }
 
 // === 逻辑矩形定义（绘制与点击 100% 共享） ===
@@ -1074,15 +1006,6 @@ void UpdateAnimations() {
 void ComputeLayout(int bbW, int bbH) {
     g_ui.lastBackbufW = bbW;
     g_ui.lastBackbufH = bbH;
-    float s = (float)bbH / 576.0f;
-
-    // 精确对齐图二：疲劳值条正上方，现有 6 个活动图标（E 皇冠 周 ✓ NEW 月）的紧右侧
-    int isz = std::clamp((int)roundf(18.5f * s), 16, 28);
-    int ix = (int)roundf(bbW * 0.5f - 2.0f * s) + g_ui.iconUserDx;
-    int iy = (int)roundf(bbH - 65.5f * s) + g_ui.iconUserDy;
-    ix = std::clamp(ix, 4, std::max(4, bbW - isz - 4));
-    iy = std::clamp(iy, 4, std::max(4, bbH - isz - 4));
-    g_ui.iconRect = { ix, iy, ix + isz, iy + isz };
 
     // 水果机主面板自适应缩放并居中（在 1024x576 等窗口保留顶部通道栏与底部技能/疲劳栏可见）
     float sx = (bbW - 36.0f) / (float)kPanelW;
@@ -1172,7 +1095,6 @@ void FruitUiInit() {
     }
     LoadUserPrefs();
     g_ui.sfx.Init();
-    BuildHudIconBitmap();
     BuildStaticBoardCache();
     FruitNetInit(&g_ui.shared, &g_ui.dirty);
 }
@@ -1182,8 +1104,6 @@ void FruitUiShutdown() {
     FruitUiOnLostDevice();
     delete g_ui.cachedBoardBmp; g_ui.cachedBoardBmp = nullptr;
     delete g_ui.panelBmp; g_ui.panelBmp = nullptr;
-    delete g_ui.iconBmp; g_ui.iconBmp = nullptr;
-    delete g_ui.tooltipBmp; g_ui.tooltipBmp = nullptr;
     if (g_ui.gdiReady) {
         GdiplusShutdown(g_ui.gdiToken);
         g_ui.gdiReady = false;
@@ -1192,46 +1112,57 @@ void FruitUiShutdown() {
 
 void FruitUiOnLostDevice() {
     if (g_ui.panelTex) { g_ui.panelTex->Release(); g_ui.panelTex = nullptr; }
-    if (g_ui.iconTex) { g_ui.iconTex->Release(); g_ui.iconTex = nullptr; }
-    if (g_ui.tooltipTex) { g_ui.tooltipTex->Release(); g_ui.tooltipTex = nullptr; }
     g_ui.panelUploaded = false;
-    g_ui.iconUploaded = false;
-    g_ui.tooltipUploaded = false;
+}
+
+void FruitUiToggle() {
+    if (!FruitUiIsEnabled()) {
+        g_ui.isOpen = false;
+        return;
+    }
+    g_ui.isOpen = !g_ui.isOpen;
+    g_ui.dirty.store(true);
+    if (g_ui.isOpen) {
+        FruitNetRequestRefreshState();
+        std::string p, m;
+        { std::lock_guard<std::mutex> lk(g_ui.shared.mtx); p = g_ui.shared.rankPeriod; m = g_ui.shared.rankMode; }
+        FruitNetRequestLeaderboard(p, m);
+    }
+}
+
+void FruitUiCloseIfOpen() {
+    if (g_ui.isOpen) {
+        g_ui.isOpen = false;
+        g_ui.panelDragging = false;
+        g_ui.dirty.store(true);
+    }
+}
+
+bool FruitUiIsPanelOpen() {
+    return g_ui.isOpen && FruitUiIsEnabled();
+}
+
+bool FruitUiIsEnabled() {
+    std::lock_guard<std::mutex> lk(g_ui.shared.mtx);
+    return g_ui.shared.featureEnabled;
+}
+
+FruitSharedState* FruitUiGetSharedState() {
+    return &g_ui.shared;
 }
 
 void FruitUiRender(IDirect3DDevice9* dev, int backbufW, int backbufH) {
-    if (!g_ui.gdiReady || !dev) return;
+    if (!g_ui.gdiReady || !dev || !g_ui.isOpen) return;
 
     bool enabled = true;
     { std::lock_guard<std::mutex> lk(g_ui.shared.mtx); enabled = g_ui.shared.featureEnabled; }
-    if (!enabled) return;
+    if (!enabled) {
+        g_ui.isOpen = false;
+        return;
+    }
 
     ComputeLayout(backbufW, backbufH);
     UpdateAnimations();
-
-    // 1. 始终在图二位置绘制原生 HUD 活动栏「水果机」图标
-    if (!g_ui.iconUploaded && g_ui.iconBmp) {
-        g_ui.iconUploaded = UploadBitmapToTexture(dev, g_ui.iconBmp, g_ui.iconTex);
-    }
-    if (!g_ui.tooltipUploaded && g_ui.tooltipBmp) {
-        g_ui.tooltipUploaded = UploadBitmapToTexture(dev, g_ui.tooltipBmp, g_ui.tooltipTex);
-    }
-    if (g_ui.iconTex) {
-        float iw = (float)(g_ui.iconRect.right - g_ui.iconRect.left);
-        float ih = (float)(g_ui.iconRect.bottom - g_ui.iconRect.top);
-        DWORD tint = g_ui.iconHover ? 0xFFFFFFFF : 0xF2EFEFEF;
-        DrawQuad(dev, g_ui.iconTex, (float)g_ui.iconRect.left, (float)g_ui.iconRect.top, iw, ih, tint);
-
-        if (g_ui.iconHover && !g_ui.isOpen && g_ui.tooltipTex) {
-            float tw = 150.0f, th = 25.0f;
-            float tx = std::clamp((float)g_ui.iconRect.left + iw * 0.5f - tw * 0.5f, 4.0f, (float)backbufW - tw - 4.0f);
-            float ty = std::max(4.0f, (float)g_ui.iconRect.top - th - 6.0f);
-            DrawQuad(dev, g_ui.tooltipTex, tx, ty, tw, th);
-        }
-    }
-
-    // 2. 开启时在游戏内部渲染完整《幸运水果机》窗口
-    if (!g_ui.isOpen) return;
 
     if (g_ui.dirty.exchange(false) || !g_ui.panelUploaded) {
         RepaintPanelCanvas();
@@ -1244,14 +1175,15 @@ void FruitUiRender(IDirect3DDevice9* dev, int backbufW, int backbufH) {
 }
 
 bool FruitUiHandleWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (!g_ui.gdiReady) return false;
+    if (!g_ui.gdiReady || !g_ui.isOpen) return false;
     bool enabled = true;
     { std::lock_guard<std::mutex> lk(g_ui.shared.mtx); enabled = g_ui.shared.featureEnabled; }
     if (!enabled) return false;
 
-    if (msg == WM_KEYDOWN && g_ui.isOpen) {
+    if (msg == WM_KEYDOWN) {
         if (wParam == VK_ESCAPE) {
             g_ui.isOpen = false;
+            g_ui.panelDragging = false;
             g_ui.dirty.store(true);
             return true;
         }
@@ -1269,23 +1201,6 @@ bool FruitUiHandleWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     float bx = 0, by = 0;
     if (!ClientToBackbuffer(hwnd, lParam, bx, by)) return false;
 
-    bool overIcon = (bx >= g_ui.iconRect.left && bx <= g_ui.iconRect.right &&
-                     by >= g_ui.iconRect.top && by <= g_ui.iconRect.bottom);
-
-    // 正在拖动 HUD 图标（Ctrl+左键微调）
-    if (g_ui.iconDragging) {
-        if (msg == WM_MOUSEMOVE) {
-            g_ui.iconUserDx = g_ui.iconDragOrigDx + (int)(bx - g_ui.iconDragStart.x);
-            g_ui.iconUserDy = g_ui.iconDragOrigDy + (int)(by - g_ui.iconDragStart.y);
-            return true;
-        }
-        if (msg == WM_LBUTTONUP) {
-            g_ui.iconDragging = false;
-            SaveUserPrefs();
-            return true;
-        }
-    }
-
     // 正在拖动水果机标题栏
     if (g_ui.panelDragging) {
         if (msg == WM_MOUSEMOVE) {
@@ -1300,46 +1215,12 @@ bool FruitUiHandleWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
     }
 
-    // 命中活动栏「水果机」小图标
-    if (msg == WM_MOUSEMOVE) {
-        if (g_ui.iconHover != overIcon) g_ui.iconHover = overIcon;
-    }
-    if (overIcon && !g_ui.isOpen) {
-        if (msg == WM_LBUTTONDOWN) {
-            if (GetKeyState(VK_CONTROL) & 0x8000) {
-                g_ui.iconDragging = true;
-                g_ui.iconDragStart = {(LONG)bx, (LONG)by};
-                g_ui.iconDragOrigDx = g_ui.iconUserDx;
-                g_ui.iconDragOrigDy = g_ui.iconUserDy;
-                return true;
-            }
-            g_ui.isOpen = true;
-            g_ui.dirty.store(true);
-            FruitNetRequestRefreshState();
-            {
-                std::string p, m;
-                { std::lock_guard<std::mutex> lk(g_ui.shared.mtx); p = g_ui.shared.rankPeriod; m = g_ui.shared.rankMode; }
-                FruitNetRequestLeaderboard(p, m);
-            }
-            return true;
-        }
-        if (msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK) return true;
-        return false;
-    }
-
-    if (!g_ui.isOpen) return false;
-
     // 转换到水果机逻辑画布坐标 (0..840, 0..560)
     float pw = kPanelW * g_ui.panelScale;
     float ph = kPanelH * g_ui.panelScale;
     bool overPanel = (bx >= g_ui.panelScreenX && bx <= g_ui.panelScreenX + pw &&
                       by >= g_ui.panelScreenY && by <= g_ui.panelScreenY + ph);
     if (!overPanel) {
-        if (overIcon && msg == WM_LBUTTONDOWN) {
-            g_ui.isOpen = false;
-            g_ui.dirty.store(true);
-            return true;
-        }
         return false;
     }
 
@@ -1500,12 +1381,11 @@ static int GetEncoderClsid(const WCHAR* mime, CLSID* pClsid) {
     return -1;
 }
 
-bool FruitUiDumpPng(const wchar_t* panelPngPath, const wchar_t* iconPngPath) {
+bool FruitUiDumpPng(const wchar_t* panelPngPath, const wchar_t* /*unusedIconPath*/) {
     if (!g_ui.gdiReady) {
         GdiplusStartupInput si;
         if (GdiplusStartup(&g_ui.gdiToken, &si, nullptr) == Ok) g_ui.gdiReady = true;
     }
-    BuildHudIconBitmap();
     BuildStaticBoardCache();
     {
         std::lock_guard<std::mutex> lk(g_ui.shared.mtx);
@@ -1522,7 +1402,5 @@ bool FruitUiDumpPng(const wchar_t* panelPngPath, const wchar_t* iconPngPath) {
 
     CLSID pngClsid{};
     if (GetEncoderClsid(L"image/png", &pngClsid) < 0) return false;
-    bool ok1 = !panelPngPath || (g_ui.panelBmp && g_ui.panelBmp->Save(panelPngPath, &pngClsid, nullptr) == Ok);
-    bool ok2 = !iconPngPath || (g_ui.iconBmp && g_ui.iconBmp->Save(iconPngPath, &pngClsid, nullptr) == Ok);
-    return ok1 && ok2;
+    return !panelPngPath || (g_ui.panelBmp && g_ui.panelBmp->Save(panelPngPath, &pngClsid, nullptr) == Ok);
 }

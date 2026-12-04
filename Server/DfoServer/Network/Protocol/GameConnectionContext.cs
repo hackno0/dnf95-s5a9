@@ -32,7 +32,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal (long Epoch, string Nonce, long RequestedAt)? EpicCollectionSubscription { get; set; }
     internal (long Epoch, int Version, string Nonce)? EpicCollectionGalleryDisplay { get; set; }
     internal Func<Task>? RefreshEpicCollection { get; set; }
-    internal Func<string, Task<string>>? ExecuteDragonRobeAction { get; set; }
+    internal Func<string, Task<DfoServer.Game.Session.DragonRobeCommandResult>>? ExecuteDragonRobeAction { get; set; }
     internal DfoServer.Network.Projection.ServerEventProjection? ServerEvents { get; set; }
     internal DfoServer.Network.Projection.DailyAttendanceProjection? DailyAttendance { get; set; }
     internal DfoServer.Network.Projection.MonsterMockBattleProjection? MonsterMockBattle { get; set; }

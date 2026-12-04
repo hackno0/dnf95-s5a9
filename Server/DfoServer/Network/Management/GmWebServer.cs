@@ -54,9 +54,13 @@ internal interface IGmWebData
     Task<bool> ForceReturnAsync(string account, string? name);
     // 断开该账号的在线连接（与重复登录顶号同一断线回调）；没有在线会话返回 false。
     bool Disconnect(string account) => false;
-    // 在线触发指定账号当前角色的龙袍操作（ride/town_battle/dungeon_battle/status）。
-    Task<(bool Ok, string Message)> ExecuteDragonRobeActionAsync(string account, string action) =>
-        Task.FromResult((false, "龙袍控制接口尚未装配"));
+    // 读取指定账号当前角色的龙袍实时状态（按钮显隐与标签）。
+    DfoServer.Game.Session.DragonRobeStatusSnapshot ReadDragonRobeStatus(string account) =>
+        DfoServer.Game.Session.GameSession.BuildDragonStatusSnapshot(
+            DfoServer.Game.Characters.DragonRobeCatalog.EffectsActive, false, null, false, false, false);
+    // 在线触发指定账号当前角色的龙袍操作（summon/ride/town_battle/dungeon_battle/status）。
+    Task<(bool Ok, string Message, DfoServer.Game.Session.DragonRobeStatusSnapshot State)> ExecuteDragonRobeActionAsync(string account, string action) =>
+        Task.FromResult((false, "龙袍控制接口尚未装配", ReadDragonRobeStatus(account)));
     // 金币邮件：走 MailboxService.Deliver，在线与离线都不需要小退。返回 "OK {json}" 或 "ERR 原因"。
     string DeliverGoldMail(string account, string name, uint gold, string text);
     // 邮件投递后提醒在线角色“新邮件”（只对正在游戏的该角色生效）。

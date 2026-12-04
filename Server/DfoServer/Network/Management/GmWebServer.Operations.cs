@@ -223,13 +223,20 @@ internal static partial class GmWebServer
         });
         MapEvents(app, data);
 
-        // 龙袍 1~4 期零注入在线热键接口（由 OpsControlCenter 验证玩家账号凭据后转发）
+        // 龙袍 1~4 期在线状态查询与操作接口（由 OpsControlCenter 验证玩家账号凭据后转发）
+        app.MapGet("/api/dragon/state", (string? account) =>
+        {
+            if (string.IsNullOrWhiteSpace(account) || !Token.IsMatch(account)) return Bad("账号无效");
+            var state = data.ReadDragonRobeStatus(account.Trim());
+            return Results.Json(new { ok = true, state });
+        });
+
         app.MapPost("/api/dragon/action", async (DragonActionBody b) =>
         {
             if (string.IsNullOrWhiteSpace(b.Account) || !Token.IsMatch(b.Account)) return Bad("账号无效");
             if (string.IsNullOrWhiteSpace(b.Action) || b.Action.Length > 32) return Bad("龙袍指令无效");
-            var (ok, message) = await data.ExecuteDragonRobeActionAsync(b.Account.Trim(), b.Action.Trim());
-            return Results.Json(new { ok, message });
+            var (ok, message, state) = await data.ExecuteDragonRobeActionAsync(b.Account.Trim(), b.Action.Trim());
+            return Results.Json(new { ok, message, state });
         });
 
         // 账号钱包由同账号角色共享：取该账号第一个角色作为入口，并要求货币确实是账号级。

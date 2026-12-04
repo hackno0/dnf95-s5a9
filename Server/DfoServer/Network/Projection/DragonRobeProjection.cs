@@ -7,10 +7,10 @@ using DfoServer.Network.Protocol;
 
 namespace DfoServer.Network.Projection;
 
-// 龙袍 1~4 期运行时投影：统一承载聊天指令（/骑乘、/变身、/副本变身、/龙袍）与零注入登录器热键（Alt+1/2/3）的在线刷新与广播。
+// 龙袍 1~4 期运行时投影：统一承载城镇交互按钮、聊天指令（/召唤、/骑乘、/变身、/副本变身、/龙袍）与多阶段原生特效衔接。
 internal static class DragonRobeProjection
 {
-    public static async Task<string> ExecuteAsync(
+    public static async Task<DragonRobeCommandResult> ExecuteAsync(
         GameConnectionContext context,
         TownProjection town,
         InventoryProjection? inventory,
@@ -21,6 +21,36 @@ internal static class DragonRobeProjection
     {
         var time = clock ?? TimeProvider.System;
         var outcome = context.Session.ExecuteDragonRobeAction(action, time.GetUtcNow().ToUnixTimeMilliseconds());
+
+        await PublishOutcomeAsync(context, town, inventory, disguise, outcome, time);
+
+        if (outcome.Accepted && outcome.FollowUpKind != DragonRobeFollowUpKind.None && outcome.FollowUpDelayMs > 0)
+        {
+            _ = RunFollowUpAsync(context, town, inventory, disguise, log, outcome, time);
+        }
+
+        // 不弹任何模态提示框（AAS_TIPS），仅写诊断日志并返回实时状态供 HUD 按钮刷新
+        log.Write("dragon_robe_action", new
+        {
+            Connection = context.Id,
+            Action = action,
+            outcome.Accepted,
+            Character = outcome.Character?.Id ?? 0,
+            Phase = outcome.Phase.ToString()
+        });
+
+        var status = context.Session.ReadDragonRobeStatus(time.GetUtcNow().ToUnixTimeMilliseconds());
+        return new DragonRobeCommandResult(outcome.Accepted, outcome.Message, status);
+    }
+
+    private static async Task PublishOutcomeAsync(
+        GameConnectionContext context,
+        TownProjection town,
+        InventoryProjection? inventory,
+        ConsumableDisguiseProjection? disguise,
+        DragonRobeActionOutcome outcome,
+        TimeProvider time)
+    {
         bool Guard() => !context.Stop.IsCancellationRequested && context.Session.CanPublishDragonRobe(outcome);
 
         if (outcome.Accepted && outcome.Character is { } character)
@@ -55,27 +85,68 @@ internal static class DragonRobeProjection
             if (outcome.NeedsDisguiseTimerRefresh && disguise is not null)
                 await disguise.RefreshAsync();
         }
+    }
 
-        if (!string.IsNullOrWhiteSpace(outcome.Message))
+    private static async Task RunFollowUpAsync(
+        GameConnectionContext context,
+        TownProjection town,
+        InventoryProjection? inventory,
+        ConsumableDisguiseProjection? disguise,
+        ServerLog log,
+        DragonRobeActionOutcome initial,
+        TimeProvider time)
+    {
+        try
         {
-            var toast = ServerNoticePackets.Build("神器龙袍", outcome.Message, out _);
-            await context.Notify(NotiPacketType.AAS_TIPS, toast, "dragon_robe_notice");
+            await Task.Delay(TimeSpan.FromMilliseconds(initial.FollowUpDelayMs), time, context.Stop);
+            DragonRobeActionOutcome? nextOutcome;
+            await context.CommandGate.WaitAsync(context.Stop);
+            try
+            {
+                nextOutcome = context.Session.CommitDragonRobeFollowUp(
+                    initial.Epoch, initial.EffectToken, initial.FollowUpKind,
+                    time.GetUtcNow().ToUnixTimeMilliseconds());
+                if (nextOutcome is not null)
+                    await PublishOutcomeAsync(context, town, inventory, disguise, nextOutcome, time);
+            }
+            finally
+            {
+                context.CommandGate.Release();
+            }
+
+            if (nextOutcome is not null &&
+                initial.FollowUpKind == DragonRobeFollowUpKind.ApplyRideDisguise &&
+                initial.SecondDelayMs > 0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(initial.SecondDelayMs), time, context.Stop);
+                await context.CommandGate.WaitAsync(context.Stop);
+                try
+                {
+                    var clearOutcome = context.Session.CommitDragonRobeFollowUp(
+                        initial.Epoch, initial.EffectToken, DragonRobeFollowUpKind.ClearRidePhase,
+                        time.GetUtcNow().ToUnixTimeMilliseconds());
+                    if (clearOutcome is not null)
+                        await PublishOutcomeAsync(context, town, inventory, disguise, clearOutcome, time);
+                }
+                finally
+                {
+                    context.CommandGate.Release();
+                }
+            }
         }
-        log.Write("dragon_robe_action", new
+        catch (OperationCanceledException) when (context.Stop.IsCancellationRequested)
         {
-            Connection = context.Id,
-            Action = action,
-            outcome.Accepted,
-            Character = outcome.Character?.Id ?? 0,
-            Phase = outcome.Phase.ToString()
-        });
-        return outcome.Message;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            log.Write("dragon_robe_followup_failed", new { Connection = context.Id, Error = ex.Message });
+        }
     }
 
     public static bool IsDragonRobeChatCommand(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
         string t = text.Trim();
-        return t is "/骑乘" or "/变身" or "/副本变身" or "/龙袍" or "/ride" or "/battle" or "/dragon";
+        return t is "/召唤" or "/summon" or "/骑乘" or "/变身" or "/副本变身" or "/龙袍" or "/ride" or "/battle" or "/dragon";
     }
 }

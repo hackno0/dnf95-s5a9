@@ -443,7 +443,8 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         return await DragonRobeProjection.ExecuteAsync(context, projection, inventory, disguise, log, action, time);
                     }
                     finally { context.CommandGate.Release(); }
-                });
+                },
+                readDragonRobeStatus: () => session.ReadDragonRobeStatus((time ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds()));
             nativeRegistration = native?.Register(context);
             session.SetPeerAccount(nativeRegistration?.Token ?? 0);
             adventure?.Prepare(context);

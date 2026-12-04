@@ -12,6 +12,13 @@ internal static class DragonRobePvfBuilder
 {
     private const string EmptyAniPath = "character/common/animation/chn_12thrare_effect/cdnf13thauragold_00_empty.ani";
     private const string GunBladerP1FootSrcAni = "monster/goblin/cxx_artifact_p1_alljobs_20261118/a/6f5d930fe2af271884d6bec7.ani";
+    private const string DollWarpCloudPath = "character/common/animation/dolleffect/warpcloud.ani";
+    private const string InfoBtnPath = "ui/event/informationbuttoninfo.evn";
+    private const int StateEffectSetBase = 51000;
+    private const int NormalCoatProjectionBase = 498600000;
+    private const int BattleCoatProjectionBase = 498601000;
+    private const int AdditionalEffectBase = 610000;
+    private static readonly string[] StateNames = ["call", "stay", "cancel", "trans_apply", "trans_cancel"];
 
     internal sealed record Profile(
         int JobId,
@@ -125,29 +132,12 @@ internal static class DragonRobePvfBuilder
                 FusionAudit.BuildLstWithAppendedEntries(p95, "monster/monster.lst", addedMobs, pool), 1);
         }
 
-        // 2. 镜像 56 套城镇伴随 stay/move .ani 到 uniquebeast/cxx_companion/ 并写入 additionaleffectlist.etc
+        // 2. 清理旧版伴随特效并仅保留枪剑士 1 期移动粒子足迹 (addEff 601056)
         byte[] aeBase = getPendingBytes("etc/additionaleffectlist.etc") ?? p95.ReadRaw("etc/additionaleffectlist.etc");
         var aeTokens = ReadTokensFromRaw(aeBase);
-        var addedCompIds = new HashSet<int>();
-        int mirroredAnis = 0;
-
-        foreach (var prof in Profiles)
-        {
-            if (!addedCompIds.Add(prof.CompanionAddEffId)) continue;
-            string stayDst = $"uniquebeast/cxx_companion/p{prof.Period}/{prof.Slug}_stay.ani";
-            string moveDst = $"uniquebeast/cxx_companion/p{prof.Period}/{prof.Slug}_move.ani";
-            MirrorAni(p90, prof.StayAni90, stayDst, pool, putFile);
-            MirrorAni(p90, prof.MoveAni90, moveDst, pool, putFile);
-            mirroredAnis += 2;
-
-            AppendAdditionalEffectType2(aeTokens, prof.CompanionAddEffId, stayDst, moveDst, pool);
-        }
-
-        // 枪剑士 1 期移动粒子足迹 (addEff 601056)
         const int gunBladerP1FootAddEffId = 601056;
         const string gunBladerP1FootDst = "uniquebeast/cxx_companion/p1/gun_blader_foot.ani";
         MirrorAni(p90, GunBladerP1FootSrcAni, gunBladerP1FootDst, pool, putFile);
-        mirroredAnis++;
         AppendAdditionalEffectType3(aeTokens, gunBladerP1FootAddEffId, gunBladerP1FootDst, pool);
         putFile("etc/additionaleffectlist.etc", FusionBuilder.SerializeTokensPublic(aeTokens), 1);
 
@@ -170,33 +160,12 @@ internal static class DragonRobePvfBuilder
             putFile("equipment/" + equRel, BuildGunBladerUniqueBuffEqu(gbSkills, apdId, duration, pool), 1);
         }
 
-        // 4. 更新全部 type3 / gun_type3 套装特效文件（同时挂载移动粒子 + 城镇伴随神兽）并创建 50222 (枪剑1期) 与 50223 (女二期光翼)
-        var refToComp = new Dictionary<int, int>();
-        foreach (var prof in Profiles)
-            refToComp.TryAdd(prof.RefEffectSetId, prof.CompanionAddEffId);
-
-        // 先创建两个新 type3 套装文件
+        // 4. 创建 50222 (枪剑1期足迹) 与 50223 (女二期原足迹)，并更新 etc/equipmenteffectset.etc
         putFile("equipment/character/partset/95jp_visual/type3_50222.equ",
-            BuildType3PartSetEqu([gunBladerP1FootAddEffId, 601013], pool), 1);
+            BuildType3PartSetEqu([gunBladerP1FootAddEffId], pool), 1);
         putFile("equipment/character/partset/95jp_visual/type3_50223.equ",
-            BuildType3PartSetEqu([248, 601015], pool), 1);
+            BuildType3PartSetEqu([248], pool), 1);
 
-        // 更新既有 95JP type3_* 与 gun_type3_*，在 [/piece set ability] 前追加 [additional effect index] <compId>
-        int patchedType3 = 0;
-        foreach (var (refId, compId) in refToComp)
-        {
-            if (refId is 50222 or 50223) continue;
-            string partPath = refId is 1014 or 1044 or 40060
-                ? $"equipment/character/partset/95jp_visual/gun_type3_{refId}.equ"
-                : $"equipment/character/partset/95jp_visual/type3_{refId}.equ";
-            if (!p95.Contains(partPath))
-                throw new InvalidDataException("95 PVF 缺少套装特效脚本: " + partPath);
-            byte[] updated = AppendAdditionalEffectToPartSetEqu(p95, partPath, compId, pool);
-            putFile(partPath, updated, 1);
-            patchedType3++;
-        }
-
-        // 在 etc/equipmenteffectset.etc 追加 50218..50223
         byte[] eesBase = getPendingBytes("etc/equipmenteffectset.etc") ?? p95.ReadRaw("etc/equipmenteffectset.etc");
         var eesTokens = ReadTokensFromRaw(eesBase);
         (int Id, string RelPath)[] newEffectSets =
@@ -221,13 +190,11 @@ internal static class DragonRobePvfBuilder
             string normalFull = PvfArchive.NormalizePath("equipment/" + equ90[normalId]);
             var normalToks = ReadTokensFromRaw(getPendingBytes(normalFull) ?? FusionAudit.RemapTokens(p90, normalFull, pool));
 
-            // 升级常规枪剑士 1 期为 grade 4 / rarity 3 / part set 4 / eff 50218 / ref 50222
             PatchAvatarTags(normalToks, p95, pool,
                 grade: 4, rarity: 3, partSetIndex: 4,
                 effPartSet: gbP1.UniqueBuffSetId, refEffPartSet: gbP1.RefEffectSetId);
             putFile(normalFull, FusionBuilder.SerializeTokensPublic(normalToks), 1);
 
-            // 克隆为战斗形态 (variation 951 0，胸部 slot 6 为 952 0)
             var battleToks = new List<(byte Type, int Value)>(normalToks);
             int battleVar = slot == 6 ? 952 : 951;
             PatchBattleCloneTags(battleToks, p95, pool, battleVar);
@@ -236,7 +203,6 @@ internal static class DragonRobePvfBuilder
             addedEquipments.Add((battleId, battleRel));
         }
 
-        // 升级枪剑士 2/3/4 期常规龙袍（写入 unique_buff + 保留原 gun_type3 为 ref）
         foreach (var prof in Profiles.Where(p => p.JobId == 15 && p.Period >= 2))
         {
             foreach (int nid in prof.NormalIds)
@@ -250,7 +216,6 @@ internal static class DragonRobePvfBuilder
             }
         }
 
-        // 拆分二期女职业 7 套常规龙袍 ref: 50187 -> 50223（女光翼天使伴随）
         foreach (var prof in Profiles.Where(p => p.Period == 2 && p.RefEffectSetId == 50223))
         {
             foreach (int nid in prof.NormalIds)
@@ -268,7 +233,7 @@ internal static class DragonRobePvfBuilder
         int patchedBattlePieces = 0;
         foreach (var prof in Profiles)
         {
-            if (prof.JobId == 15 && prof.Period == 1) continue; // 刚刚已建好
+            if (prof.JobId == 15 && prof.Period == 1) continue;
             foreach (int bid in prof.BattleIds)
             {
                 string full = PvfArchive.NormalizePath("equipment/" + equ95[bid]);
@@ -281,17 +246,335 @@ internal static class DragonRobePvfBuilder
             }
         }
 
+        // 7. 同步应用 v4 城镇 HUD + 去紫烟 + 5 态原生 1~4 期特效 + 560 上衣投影克隆
+        var equMerged = new Dictionary<int, string>(equ95);
+        foreach (var (id, rel) in addedEquipments) equMerged[id] = rel;
+        var summary = ApplyDragonHudAndEffectsCore(p95, equMerged, pool, putFile, getPendingBytes, addedEquipments);
+
         actions.Add(new
         {
-            group = "dragon-robe-v3",
+            group = "dragon-robe-v4",
             addedTownMobs = addedMobs.Count,
-            mirroredCompanionAnis = mirroredAnis,
-            addedCompanionEffects = addedCompIds.Count + 1,
             addedGunBladerBuffs = gbBuffs.Length,
-            patchedType3PartSets = patchedType3 + 2,
             addedGunBladerP1BattlePieces = 8,
-            patchedBattlePieces
+            patchedBattlePieces,
+            v4Effects = summary.AddedAdditionalEffects,
+            v4PartSets = summary.AddedPartSets,
+            v4ProjectedCoats = summary.AddedCoatClones
         });
+    }
+
+    public static void PatchDragonHud(string srcPvfPath, string outPvfPath)
+    {
+        if (Path.GetFullPath(srcPvfPath).Equals(Path.GetFullPath(outPvfPath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("源 PVF 与目标输出 PVF 不能为同一文件");
+
+        string? outDir = Path.GetDirectoryName(Path.GetFullPath(outPvfPath));
+        if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+
+        Console.WriteLine($"[PatchDragonHud] Reading source PVF: {srcPvfPath}");
+        byte[] srcBytes = File.ReadAllBytes(srcPvfPath);
+        using var srcArchive = PvfArchive.Open(srcPvfPath, new PvfReadOptions { ChunkCacheBytes = 64 * 1024 * 1024, TextCacheBytes = 0 });
+        var writer = new ProtectedPvfWriter(srcBytes);
+        var pool = writer.CreateStringPoolBuilder();
+
+        var replacements = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var appends = new List<ProtectedPvfWriter.AppendEntry>();
+        var appendedIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        void PutFile(string normPath, byte[] raw, int dataType = 1)
+        {
+            normPath = PvfArchive.NormalizePath(normPath);
+            if (writer.ContainsPath(normPath))
+            {
+                replacements[normPath] = raw;
+            }
+            else if (appendedIndex.TryGetValue(normPath, out int existingIdx))
+            {
+                appends[existingIdx] = new(normPath, raw, dataType);
+            }
+            else
+            {
+                appendedIndex[normPath] = appends.Count;
+                appends.Add(new(normPath, raw, dataType));
+            }
+        }
+
+        byte[]? GetPendingBytes(string normPath)
+        {
+            normPath = PvfArchive.NormalizePath(normPath);
+            if (replacements.TryGetValue(normPath, out var rep)) return rep;
+            if (appendedIndex.TryGetValue(normPath, out int idx)) return appends[idx].Data;
+            return null;
+        }
+
+        var equLst = FusionAudit.ParseLst(srcArchive, "equipment/equipment.lst");
+        var coatClones = new List<(int Id, string RelPath)>();
+        var summary = ApplyDragonHudAndEffectsCore(srcArchive, equLst, pool, PutFile, GetPendingBytes, coatClones);
+
+        // 幂等写入 equipment/equipment.lst（剔除任何历史 498600000..498601999 项后追加最新 560 项）
+        byte[] updatedEquLst = BuildEquipmentLstWithClones(srcArchive, coatClones, pool);
+        PutFile("equipment/equipment.lst", updatedEquLst, 1);
+
+        Console.WriteLine($"[PatchDragonHud] Building output PVF ({replacements.Count} replaced, {appends.Count} appended)...");
+        Console.WriteLine($"  EVN1186={summary.PatchedEvn}, WarpCloud={summary.ReplacedWarpCloud}, StrippedType3={summary.StrippedType3Files}, AddedEffects={summary.AddedAdditionalEffects}, PartSets={summary.AddedPartSets}, CoatClones={summary.AddedCoatClones}");
+
+        byte[] result = writer.Build(replacements, appends, pool);
+        string tmpOut = outPvfPath + ".tmp";
+        File.WriteAllBytes(tmpOut, result);
+        File.Move(tmpOut, outPvfPath, true);
+        Console.WriteLine($"[PatchDragonHud] Wrote {outPvfPath} ({result.Length:N0} bytes)");
+    }
+
+    private sealed record DragonHudSummary(
+        bool PatchedEvn,
+        bool ReplacedWarpCloud,
+        int StrippedType3Files,
+        int AddedAdditionalEffects,
+        int AddedPartSets,
+        int AddedCoatClones);
+
+    private static DragonHudSummary ApplyDragonHudAndEffectsCore(
+        PvfArchive srcArchive,
+        IReadOnlyDictionary<int, string> equLst,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        Action<string, byte[], int> putFile,
+        Func<string, byte[]?> getPendingBytes,
+        List<(int Id, string RelPath)> addedEquipments)
+    {
+        if (DragonRobeCatalogData.Profiles.Length != Profiles.Length)
+            throw new InvalidOperationException("DragonRobeCatalogData 与 Profiles 数量不一致");
+        for (int i = 0; i < Profiles.Length; i++)
+        {
+            var cat = DragonRobeCatalogData.Profiles[i];
+            if (cat.Index != i || cat.JobId != Profiles[i].JobId || cat.Period != Profiles[i].Period ||
+                (int)cat.MonsterId != Profiles[i].MonsterId)
+                throw new InvalidOperationException($"Profile #{i} 与 DragonRobeCatalogData 对齐校验失败");
+        }
+
+        // A. Patch ui/event/informationbuttoninfo.evn [id] 1186 -> 幸运水果机 (chn / frame 637 / event 2490 / [room list])
+        byte[] evnRaw = getPendingBytes(InfoBtnPath) ?? srcArchive.ReadRaw(InfoBtnPath);
+        byte[] patchedEvn = PatchFruitEventButton(srcArchive, ReadTokensFromRaw(evnRaw), pool);
+        putFile(InfoBtnPath, patchedEvn, 1);
+
+        // B. Replace character/common/animation/dolleffect/warpcloud.ani ONLY with 1-frame empty ani
+        putFile(DollWarpCloudPath, BuildEmptyTransparentAni(pool), 1);
+
+        // C. 解析 etc/equipmenteffectset.etc 并剥离 type3_* / gun_type3_* 中的旧伴随 601000..601055，记录每套原足迹 ID
+        byte[] eesRaw = getPendingBytes("etc/equipmenteffectset.etc") ?? srcArchive.ReadRaw("etc/equipmenteffectset.etc");
+        var eesTokens = ReadTokensFromRaw(eesRaw);
+        var eesIdToRel = new Dictionary<int, string>();
+        for (int i = 0; i + 2 < eesTokens.Count; i++)
+        {
+            if (eesTokens[i].Type == 3 &&
+                string.Equals(ResolveFromPoolOrArchive(eesTokens[i].Value, srcArchive, pool), "[effect equipment part set]", StringComparison.OrdinalIgnoreCase) &&
+                eesTokens[i + 1].Type == 0 && eesTokens[i + 2].Type is 6 or 8)
+            {
+                eesIdToRel[eesTokens[i + 1].Value] = ResolveFromPoolOrArchive(eesTokens[i + 2].Value, srcArchive, pool);
+            }
+        }
+
+        // 先确定所有需要剥离的 type3 文件（包含全部 Profile.RefEffectSetId 对应文件以及 95jp_visual/type3_*.equ / gun_type3_*.equ）
+        var type3Paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prof in Profiles)
+        {
+            if (eesIdToRel.TryGetValue(prof.RefEffectSetId, out string? rel))
+                type3Paths.Add(PvfArchive.NormalizePath("equipment/" + rel));
+        }
+        foreach (var f in srcArchive.Files)
+        {
+            if (f.Path.StartsWith("equipment/character/partset/95jp_visual/type3_", StringComparison.OrdinalIgnoreCase) ||
+                f.Path.StartsWith("equipment/character/partset/95jp_visual/gun_type3_", StringComparison.OrdinalIgnoreCase))
+            {
+                type3Paths.Add(f.Path);
+            }
+        }
+
+        int strippedType3 = 0;
+        var remainingEffectsByPartPath = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string partPath in type3Paths)
+        {
+            byte[]? raw = getPendingBytes(partPath) ?? (srcArchive.Contains(partPath) ? srcArchive.ReadRaw(partPath) : null);
+            if (raw is null) continue;
+            var (strippedBytes, keptIds, removedAny) = StripLegacyCompanionFromPartSet(srcArchive, raw, pool);
+            remainingEffectsByPartPath[partPath] = keptIds;
+            if (removedAny)
+            {
+                putFile(partPath, strippedBytes, 1);
+                strippedType3++;
+            }
+        }
+
+        // 记录每个 Profile 原始保留的足迹等特效 ID（不包含 601000..601055）
+        var footprintsByProfile = new List<int>[Profiles.Length];
+        for (int idx = 0; idx < Profiles.Length; idx++)
+        {
+            var fp = new List<int>();
+            if (eesIdToRel.TryGetValue(Profiles[idx].RefEffectSetId, out string? rel))
+            {
+                string partPath = PvfArchive.NormalizePath("equipment/" + rel);
+                if (remainingEffectsByPartPath.TryGetValue(partPath, out var kept))
+                    fp.AddRange(kept);
+            }
+            footprintsByProfile[idx] = fp;
+        }
+
+        // D. 清理 etc/additionaleffectlist.etc 中的 601000..601055（及旧 610000..619999），并写入 5 态真实 1~4 期特效
+        byte[] aeRaw = getPendingBytes("etc/additionaleffectlist.etc") ?? srcArchive.ReadRaw("etc/additionaleffectlist.etc");
+        var aeTokens = StripAdditionalEffectsRange(srcArchive, ReadTokensFromRaw(aeRaw), pool,
+            id => (id >= 601000 && id <= 601055) || (id >= 610000 && id <= 619999),
+            out var existingAeIds);
+
+        int nextAeId = AdditionalEffectBase;
+        var stateEffIds = new List<int>[Profiles.Length][];
+        int addedEffects = 0;
+
+        int AllocAeId()
+        {
+            while (existingAeIds.Contains(nextAeId)) nextAeId++;
+            int id = nextAeId++;
+            existingAeIds.Add(id);
+            addedEffects++;
+            return id;
+        }
+
+        for (int idx = 0; idx < Profiles.Length; idx++)
+        {
+            var cat = DragonRobeCatalogData.Profiles[idx];
+            stateEffIds[idx] = new List<int>[5];
+            for (int s = 0; s < 5; s++) stateEffIds[idx][s] = new List<int>();
+
+            // s = 0: SummonCall
+            var callSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddCallLayer(string? ani, int drawOver)
+            {
+                if (string.IsNullOrWhiteSpace(ani)) return;
+                string norm = PvfArchive.NormalizePath(ani);
+                if (!srcArchive.Contains(norm))
+                    throw new FileNotFoundException($"PVF 缺少召唤动画: {norm}");
+                string key = norm + "|" + drawOver;
+                if (!callSeen.Add(key)) return;
+                int id = AllocAeId();
+                AppendAdditionalEffectType1(aeTokens, id, norm, -70, 0, drawOver, pool);
+                stateEffIds[idx][0].Add(id);
+            }
+            AddCallLayer(cat.CompanionAnis[0], 0);
+            AddCallLayer(cat.CompanionAnis[4], cat.SummonPass[0]);
+            AddCallLayer(cat.SummonExtraAnis[0], cat.SummonPass[1]);
+            AddCallLayer(cat.SummonExtraAnis[1], cat.SummonPass[2]);
+
+            // s = 1: SummonStay (type 2, direct monster/goblin/cxx_* paths, NO [draw over])
+            string stayAni = !string.IsNullOrWhiteSpace(cat.CompanionAnis[1])
+                ? PvfArchive.NormalizePath(cat.CompanionAnis[1]!)
+                : throw new InvalidDataException($"Profile #{idx} 缺少 Stay 动画");
+            string moveAni = !string.IsNullOrWhiteSpace(cat.CompanionAnis[2])
+                ? PvfArchive.NormalizePath(cat.CompanionAnis[2]!)
+                : stayAni;
+            if (!srcArchive.Contains(stayAni) || !srcArchive.Contains(moveAni))
+                throw new FileNotFoundException($"PVF 缺少待机/移动伴随动画: {stayAni} / {moveAni}");
+            int stayId = AllocAeId();
+            AppendAdditionalEffectType2(aeTokens, stayId, stayAni, moveAni, pool);
+            stateEffIds[idx][1].Add(stayId);
+
+            // s = 2: SummonCancel (P1 跳过 CompanionAnis[3] LOOP 白色躯干，保留 CompanionAnis[5..7])
+            var cancelSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddCancelLayer(string? ani, int drawOver)
+            {
+                if (string.IsNullOrWhiteSpace(ani)) return;
+                string norm = PvfArchive.NormalizePath(ani);
+                if (!srcArchive.Contains(norm))
+                    throw new FileNotFoundException($"PVF 缺少解除召唤动画: {norm}");
+                string key = norm + "|" + drawOver;
+                if (!cancelSeen.Add(key)) return;
+                int id = AllocAeId();
+                AppendAdditionalEffectType1(aeTokens, id, norm, -70, 0, drawOver, pool);
+                stateEffIds[idx][2].Add(id);
+            }
+            if (cat.Period >= 2)
+                AddCancelLayer(cat.CompanionAnis[3], 0);
+            AddCancelLayer(cat.CompanionAnis[5], cat.DeletePass[0]);
+            AddCancelLayer(cat.CompanionAnis[6], cat.DeletePass[1]);
+            AddCancelLayer(cat.CompanionAnis[7], cat.DeletePass[2]);
+
+            // s = 3: TransformApply (fix pos 0,0, draw over 1)
+            string tApply = PvfArchive.NormalizePath(cat.TransitionApplyAni);
+            if (!srcArchive.Contains(tApply))
+                throw new FileNotFoundException($"PVF 缺少变身启动过渡动画: {tApply}");
+            int tApplyId = AllocAeId();
+            AppendAdditionalEffectType1(aeTokens, tApplyId, tApply, 0, 0, 1, pool);
+            stateEffIds[idx][3].Add(tApplyId);
+
+            // s = 4: TransformCancel (fix pos 0,0, draw over 1)
+            string tCancel = PvfArchive.NormalizePath(cat.TransitionCancelAni);
+            if (!srcArchive.Contains(tCancel))
+                throw new FileNotFoundException($"PVF 缺少解除变身过渡动画: {tCancel}");
+            int tCancelId = AllocAeId();
+            AppendAdditionalEffectType1(aeTokens, tCancelId, tCancel, 0, 0, 1, pool);
+            stateEffIds[idx][4].Add(tCancelId);
+        }
+        putFile("etc/additionaleffectlist.etc", FusionBuilder.SerializeTokensPublic(aeTokens), 1);
+
+        // E. 生成 280 套 [piece set ability] 1 套装脚本并注册 51000..51279 到 etc/equipmenteffectset.etc
+        eesRaw = getPendingBytes("etc/equipmenteffectset.etc") ?? srcArchive.ReadRaw("etc/equipmenteffectset.etc");
+        eesTokens = StripEquipmentEffectSetRange(srcArchive, ReadTokensFromRaw(eesRaw), pool,
+            id => id >= StateEffectSetBase && id < StateEffectSetBase + Profiles.Length * 5);
+
+        int addedPartSets = 0;
+        for (int idx = 0; idx < Profiles.Length; idx++)
+        {
+            for (int s = 0; s < 5; s++)
+            {
+                int setId = StateEffectSetBase + idx * 5 + s;
+                var effList = new List<int>(stateEffIds[idx][s]);
+                if (s is 0 or 1 or 2)
+                {
+                    foreach (int fpId in footprintsByProfile[idx])
+                        if (!effList.Contains(fpId)) effList.Add(fpId);
+                }
+                string relEqu = $"character/partset/95jp_dragon_state/dr_{idx}_{StateNames[s]}.equ";
+                putFile("equipment/" + relEqu, BuildSinglePiecePartSetEqu(effList, pool), 1);
+                AppendEquipmentEffectSetBlock(eesTokens, setId, relEqu, pool);
+                addedPartSets++;
+            }
+        }
+        putFile("etc/equipmenteffectset.etc", FusionBuilder.SerializeTokensPublic(eesTokens), 1);
+
+        // F. 生成 560 件投影克隆上衣（280 常规 + 280 战斗），同步写入 effect 与 ref
+        int addedCoatClones = 0;
+        for (int idx = 0; idx < Profiles.Length; idx++)
+        {
+            var prof = Profiles[idx];
+            if (!equLst.TryGetValue(prof.NormalIds[3], out string? normRel))
+                throw new InvalidDataException($"equipment.lst 缺少常规上衣 {prof.NormalIds[3]}");
+            if (!equLst.TryGetValue(prof.BattleIds[3], out string? batRel))
+                throw new InvalidDataException($"equipment.lst 缺少战斗上衣 {prof.BattleIds[3]}");
+
+            string normFull = PvfArchive.NormalizePath("equipment/" + normRel);
+            string batFull = PvfArchive.NormalizePath("equipment/" + batRel);
+            byte[] normBytes = getPendingBytes(normFull) ?? srcArchive.ReadRaw(normFull);
+            byte[] batBytes = getPendingBytes(batFull) ?? srcArchive.ReadRaw(batFull);
+
+            for (int s = 0; s < 5; s++)
+            {
+                int setId = StateEffectSetBase + idx * 5 + s;
+
+                var nToks = ReadTokensFromRaw(normBytes);
+                PatchAvatarTags(nToks, srcArchive, pool, null, null, null, setId, setId);
+                string nRel = $"95jp_dragon_coat/n_{idx}_{s}.equ";
+                putFile("equipment/" + nRel, FusionBuilder.SerializeTokensPublic(nToks), 1);
+                addedEquipments.Add((NormalCoatProjectionBase + idx * 5 + s, nRel));
+
+                var bToks = ReadTokensFromRaw(batBytes);
+                PatchAvatarTags(bToks, srcArchive, pool, null, null, null, setId, setId);
+                string bRel = $"95jp_dragon_coat/b_{idx}_{s}.equ";
+                putFile("equipment/" + bRel, FusionBuilder.SerializeTokensPublic(bToks), 1);
+                addedEquipments.Add((BattleCoatProjectionBase + idx * 5 + s, bRel));
+
+                addedCoatClones += 2;
+            }
+        }
+
+        return new DragonHudSummary(true, true, strippedType3, addedEffects, addedPartSets, addedCoatClones);
     }
 
     private static void MirrorAni(
@@ -321,6 +604,32 @@ internal static class DragonRobePvfBuilder
         return list;
     }
 
+    private static void AppendAdditionalEffectType1(
+        List<(byte Type, int Value)> tokens,
+        int index,
+        string aniPath,
+        int fixX,
+        int fixY,
+        int drawOver,
+        ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        tokens.Add((3, pool.GetOrAddScriptString("[effect]")));
+        tokens.Add((3, pool.GetOrAddScriptString("[index]")));
+        tokens.Add((0, index));
+        tokens.Add((3, pool.GetOrAddScriptString("[type]")));
+        tokens.Add((0, 1));
+        tokens.Add((3, pool.GetOrAddScriptString("[animation]")));
+        tokens.Add((6, pool.GetOrAddScriptString(aniPath)));
+        tokens.Add((3, pool.GetOrAddScriptString("[/animation]")));
+        tokens.Add((3, pool.GetOrAddScriptString("[fix position x]")));
+        tokens.Add((0, fixX));
+        tokens.Add((3, pool.GetOrAddScriptString("[fix position y]")));
+        tokens.Add((0, fixY));
+        tokens.Add((3, pool.GetOrAddScriptString("[draw over]")));
+        tokens.Add((0, drawOver));
+        tokens.Add((3, pool.GetOrAddScriptString("[/effect]")));
+    }
+
     private static void AppendAdditionalEffectType2(
         List<(byte Type, int Value)> tokens,
         int index,
@@ -342,8 +651,6 @@ internal static class DragonRobePvfBuilder
         tokens.Add((3, pool.GetOrAddScriptString("[fix position x]")));
         tokens.Add((0, -70));
         tokens.Add((3, pool.GetOrAddScriptString("[fix position y]")));
-        tokens.Add((0, 0));
-        tokens.Add((3, pool.GetOrAddScriptString("[draw over]")));
         tokens.Add((0, 0));
         tokens.Add((3, pool.GetOrAddScriptString("[/effect]")));
     }
@@ -451,40 +758,6 @@ internal static class DragonRobePvfBuilder
         return FusionBuilder.SerializeTokensPublic(t);
     }
 
-    private static byte[] AppendAdditionalEffectToPartSetEqu(
-        PvfArchive p95,
-        string path,
-        int companionAddEffId,
-        ProtectedPvfWriter.StringPoolBuilder pool)
-    {
-        var toks = ReadTokensFromRaw(p95.ReadRaw(path));
-        int closeIdx = -1;
-        for (int i = 0; i < toks.Count; i++)
-        {
-            if (toks[i].Type == 3 &&
-                string.Equals(p95.ResolveString(toks[i].Value), "[/piece set ability]", StringComparison.OrdinalIgnoreCase))
-            {
-                closeIdx = i;
-                break;
-            }
-        }
-        if (closeIdx < 0)
-            throw new InvalidDataException("套装特效文件缺少 [/piece set ability]: " + path);
-
-        // 避免重复添加
-        for (int i = 0; i + 1 < toks.Count; i++)
-        {
-            if (toks[i].Type == 3 &&
-                string.Equals(p95.ResolveString(toks[i].Value), "[additional effect index]", StringComparison.OrdinalIgnoreCase) &&
-                toks[i + 1].Type == 0 && toks[i + 1].Value == companionAddEffId)
-                return FusionBuilder.SerializeTokensPublic(toks);
-        }
-
-        toks.Insert(closeIdx, (0, companionAddEffId));
-        toks.Insert(closeIdx, (3, pool.GetOrAddScriptString("[additional effect index]")));
-        return FusionBuilder.SerializeTokensPublic(toks);
-    }
-
     private static void AppendEquipmentEffectSetBlock(
         List<(byte Type, int Value)> tokens,
         int id,
@@ -554,6 +827,283 @@ internal static class DragonRobePvfBuilder
                 toks[i + 2] = (0, 0);
             }
         }
+    }
+
+    private static byte[] PatchFruitEventButton(
+        PvfArchive srcArchive,
+        List<(byte Type, int Value)> tokens,
+        ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Type != 3 ||
+                !string.Equals(ResolveFromPoolOrArchive(tokens[i].Value, srcArchive, pool), "[info]", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            int blockEnd = i + 1;
+            int idVal = -1;
+            int imgStartTagIdx = -1;
+            int countryTagIdx = -1;
+            int tooltipTagIdx = -1;
+
+            while (blockEnd < tokens.Count)
+            {
+                if (tokens[blockEnd].Type == 3)
+                {
+                    string tag = ResolveFromPoolOrArchive(tokens[blockEnd].Value, srcArchive, pool);
+                    if (string.Equals(tag, "[/info]", StringComparison.OrdinalIgnoreCase))
+                        break;
+                    if (string.Equals(tag, "[id]", StringComparison.OrdinalIgnoreCase) &&
+                        blockEnd + 1 < tokens.Count && tokens[blockEnd + 1].Type == 0)
+                        idVal = tokens[blockEnd + 1].Value;
+                    else if (string.Equals(tag, "[img countryCode]", StringComparison.OrdinalIgnoreCase))
+                        countryTagIdx = blockEnd;
+                    else if (string.Equals(tag, "[imageStartIndex]", StringComparison.OrdinalIgnoreCase))
+                        imgStartTagIdx = blockEnd;
+                    else if (string.Equals(tag, "[tooltip]", StringComparison.OrdinalIgnoreCase))
+                        tooltipTagIdx = blockEnd;
+                }
+                blockEnd++;
+            }
+
+            if (idVal == 1186)
+            {
+                if (imgStartTagIdx < 0 || imgStartTagIdx + 1 >= blockEnd || tokens[imgStartTagIdx + 1].Type != 0)
+                    throw new InvalidDataException("informationbuttoninfo.evn [id] 1186 缺少 [imageStartIndex]");
+                tokens[imgStartTagIdx + 1] = (0, 637);
+
+                if (tooltipTagIdx >= 0 && tooltipTagIdx + 2 < blockEnd &&
+                    tokens[tooltipTagIdx + 1].Type is 6 or 8 && tokens[tooltipTagIdx + 2].Type is 6 or 8)
+                {
+                    tokens[tooltipTagIdx + 1] = (6, pool.GetOrAddScriptString("enable"));
+                    tokens[tooltipTagIdx + 2] = (6, pool.GetOrAddScriptString("幸运水果机"));
+                }
+                else
+                {
+                    tokens.Insert(imgStartTagIdx + 2, (6, pool.GetOrAddScriptString("幸运水果机")));
+                    tokens.Insert(imgStartTagIdx + 2, (6, pool.GetOrAddScriptString("enable")));
+                    tokens.Insert(imgStartTagIdx + 2, (3, pool.GetOrAddScriptString("[tooltip]")));
+                }
+
+                if (countryTagIdx >= 0 && countryTagIdx + 1 < blockEnd && tokens[countryTagIdx + 1].Type is 6 or 8)
+                {
+                    tokens[countryTagIdx + 1] = (6, pool.GetOrAddScriptString("chn"));
+                }
+                else
+                {
+                    tokens.Insert(imgStartTagIdx, (6, pool.GetOrAddScriptString("chn")));
+                    tokens.Insert(imgStartTagIdx, (3, pool.GetOrAddScriptString("[img countryCode]")));
+                }
+
+                return FusionBuilder.SerializeTokensPublic(tokens);
+            }
+
+            i = blockEnd;
+        }
+
+        throw new InvalidDataException("informationbuttoninfo.evn 未找到 [id] 1186 区块");
+    }
+
+    private static byte[] BuildEmptyTransparentAni(ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        var t = new List<(byte Type, int Value)>
+        {
+            (3, pool.GetOrAddScriptString("[LOOP]")),
+            (0, 0),
+            (3, pool.GetOrAddScriptString("[SHADOW]")),
+            (0, 0),
+            (3, pool.GetOrAddScriptString("[FRAME MAX]")),
+            (0, 1),
+            (3, pool.GetOrAddScriptString("[FRAME000]")),
+            (3, pool.GetOrAddScriptString("[IMAGE]")),
+            (6, pool.GetOrAddScriptString("")),
+            (0, 0),
+            (3, pool.GetOrAddScriptString("[IMAGE POS]")),
+            (0, 0),
+            (0, 0),
+            (3, pool.GetOrAddScriptString("[DELAY]")),
+            (0, 10),
+        };
+        return FusionBuilder.SerializeTokensPublic(t);
+    }
+
+    private static (byte[] Bytes, List<int> KeptIds, bool RemovedAny) StripLegacyCompanionFromPartSet(
+        PvfArchive srcArchive,
+        byte[] raw,
+        ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        var toks = ReadTokensFromRaw(raw);
+        var outToks = new List<(byte Type, int Value)>(toks.Count);
+        var kept = new List<int>();
+        bool removedAny = false;
+
+        for (int i = 0; i < toks.Count; i++)
+        {
+            if (toks[i].Type == 3 && i + 1 < toks.Count && toks[i + 1].Type == 0 &&
+                string.Equals(ResolveFromPoolOrArchive(toks[i].Value, srcArchive, pool), "[additional effect index]", StringComparison.OrdinalIgnoreCase))
+            {
+                int effId = toks[i + 1].Value;
+                if (effId >= 601000 && effId <= 601055)
+                {
+                    removedAny = true;
+                    i++;
+                    continue;
+                }
+                kept.Add(effId);
+            }
+            outToks.Add(toks[i]);
+        }
+
+        return (FusionBuilder.SerializeTokensPublic(outToks), kept, removedAny);
+    }
+
+    private static List<(byte Type, int Value)> StripAdditionalEffectsRange(
+        PvfArchive srcArchive,
+        List<(byte Type, int Value)> tokens,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        Func<int, bool> shouldDrop,
+        out HashSet<int> keptIds)
+    {
+        var result = new List<(byte Type, int Value)>(tokens.Count);
+        keptIds = new HashSet<int>();
+
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Type == 3 &&
+                string.Equals(ResolveFromPoolOrArchive(tokens[i].Value, srcArchive, pool), "[effect]", StringComparison.OrdinalIgnoreCase))
+            {
+                int end = i + 1;
+                int id = -1;
+                while (end < tokens.Count)
+                {
+                    if (tokens[end].Type == 3)
+                    {
+                        string t = ResolveFromPoolOrArchive(tokens[end].Value, srcArchive, pool);
+                        if (string.Equals(t, "[/effect]", StringComparison.OrdinalIgnoreCase))
+                            break;
+                        if (string.Equals(t, "[index]", StringComparison.OrdinalIgnoreCase) &&
+                            end + 1 < tokens.Count && tokens[end + 1].Type == 0)
+                            id = tokens[end + 1].Value;
+                    }
+                    end++;
+                }
+
+                int stopIdx = end < tokens.Count ? end : tokens.Count - 1;
+                if (id >= 0 && shouldDrop(id))
+                {
+                    i = stopIdx;
+                    continue;
+                }
+                if (id >= 0) keptIds.Add(id);
+                for (int k = i; k <= stopIdx; k++)
+                    result.Add(tokens[k]);
+                i = stopIdx;
+                continue;
+            }
+            result.Add(tokens[i]);
+        }
+
+        return result;
+    }
+
+    private static List<(byte Type, int Value)> StripEquipmentEffectSetRange(
+        PvfArchive srcArchive,
+        List<(byte Type, int Value)> tokens,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        Func<int, bool> shouldDrop)
+    {
+        var result = new List<(byte Type, int Value)>(tokens.Count);
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Type == 3 &&
+                string.Equals(ResolveFromPoolOrArchive(tokens[i].Value, srcArchive, pool), "[effect equipment part set]", StringComparison.OrdinalIgnoreCase))
+            {
+                int id = (i + 1 < tokens.Count && tokens[i + 1].Type == 0) ? tokens[i + 1].Value : -1;
+                int end = i + 1;
+                while (end < tokens.Count)
+                {
+                    if (tokens[end].Type == 3 &&
+                        string.Equals(ResolveFromPoolOrArchive(tokens[end].Value, srcArchive, pool), "[/effect equipment part set]", StringComparison.OrdinalIgnoreCase))
+                        break;
+                    end++;
+                }
+                int stopIdx = end < tokens.Count ? end : tokens.Count - 1;
+                if (id >= 0 && shouldDrop(id))
+                {
+                    i = stopIdx;
+                    continue;
+                }
+                for (int k = i; k <= stopIdx; k++)
+                    result.Add(tokens[k]);
+                i = stopIdx;
+                continue;
+            }
+            result.Add(tokens[i]);
+        }
+        return result;
+    }
+
+    private static byte[] BuildSinglePiecePartSetEqu(IReadOnlyList<int> additionalEffectIds, ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        var t = new List<(byte Type, int Value)>
+        {
+            (3, pool.GetOrAddScriptString("[piece set ability]")),
+            (0, 1)
+        };
+        foreach (int effId in additionalEffectIds)
+        {
+            t.Add((3, pool.GetOrAddScriptString("[additional effect index]")));
+            t.Add((0, effId));
+        }
+        t.Add((3, pool.GetOrAddScriptString("[/piece set ability]")));
+        return FusionBuilder.SerializeTokensPublic(t);
+    }
+
+    private static byte[] BuildEquipmentLstWithClones(
+        PvfArchive srcArchive,
+        IReadOnlyList<(int Id, string RelPath)> clones,
+        ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        var toks = ReadTokensFromRaw(srcArchive.ReadRaw("equipment/equipment.lst"));
+        var kept = new List<(byte Type, int Value)>(toks.Count + clones.Count * 2);
+        byte strType = FusionAudit.DetectLstStringTokenType(srcArchive, "equipment/equipment.lst");
+
+        for (int i = 0; i < toks.Count; i++)
+        {
+            if (i + 1 < toks.Count && toks[i].Type == 0 && toks[i + 1].Type is 3 or 6 or 7)
+            {
+                int id = toks[i].Value;
+                if (id >= NormalCoatProjectionBase && id < BattleCoatProjectionBase + 1000)
+                {
+                    i++;
+                    continue;
+                }
+                kept.Add(toks[i]);
+                kept.Add(toks[i + 1]);
+                i++;
+                continue;
+            }
+            kept.Add(toks[i]);
+        }
+
+        var existingIds = new HashSet<int>();
+        for (int i = 0; i + 1 < kept.Count; i++)
+        {
+            if (kept[i].Type == 0 && kept[i + 1].Type is 3 or 6 or 7)
+            {
+                existingIds.Add(kept[i].Value);
+                i++;
+            }
+        }
+
+        foreach (var (id, relPath) in clones)
+        {
+            if (!existingIds.Add(id)) continue;
+            kept.Add((0, id));
+            kept.Add((strType, pool.GetOrAddPath(relPath)));
+        }
+
+        return FusionBuilder.SerializeTokensPublic(kept);
     }
 
     private static string ResolveFromPoolOrArchive(int strId, PvfArchive p95, ProtectedPvfWriter.StringPoolBuilder pool)

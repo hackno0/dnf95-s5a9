@@ -3,8 +3,23 @@ using DfoServer.Game.Inventory.Models;
 
 namespace DfoServer.Game.Characters;
 
+internal enum DragonRobeTownEffectPhase : byte
+{
+    None = 0,
+    SummonCall = 1,
+    SummonStay = 2,
+    SummonCancel = 3,
+    TransformApply = 4,
+    TransformCancel = 5
+}
+
 // 仅当前会话生效的龙袍视觉形态偏好（不落库、不递增角色 revision）。
-internal sealed record DragonRobeVisualState(bool TownBattleForm = false, bool DungeonAutoBattle = true);
+internal sealed record DragonRobeVisualState(
+    bool TownBattleForm = false,
+    bool DungeonAutoBattle = true,
+    bool SummonActive = false,
+    DragonRobeTownEffectPhase TownEffectPhase = DragonRobeTownEffectPhase.None,
+    ulong TownEffectToken = 0);
 
 internal sealed record DragonRobeProfile(
     byte JobId,
@@ -15,12 +30,14 @@ internal sealed record DragonRobeProfile(
     int[] NormalIds, // 严格按 EquipmentSlot 0..7: hat, hair, face, coat, pants, shoes, breast, waist
     int[] BattleIds);
 
-// 全职业 1~4 期神器龙袍目录（56 套：14 身体职业 × 4 期，与融合 PVF v3 严格一致）。
+// 全职业 1~4 期神器龙袍目录（56 套：14 身体职业 × 4 期，与融合 PVF v4 严格一致）。
 // 纯 Game 层，零外部/网络/持久化依赖（符合 S5A9001 架构规范）。
 internal static class DragonRobeCatalog
 {
     // 城镇骑乘/变身使用的虚拟来源 ID（负数，绝不与真实消耗品 ID 冲突，也不触发强化增幅幸运策略）。
     public const int DragonRideSourceItemId = -9501;
+    public const int NormalCoatProjectionBase = 498600000;
+    public const int BattleCoatProjectionBase = 498601000;
 
     // 由 ServerRuntime 绑定到 OpsRulesSettings.Current.ServerSettings.DragonRobeEffectsEnabled；
     // 未绑定（上游默认/自测）时恒为 false，确保既有自测零回归。
@@ -91,15 +108,16 @@ internal static class DragonRobeCatalog
         new(15, 4, 9171039, "gun_blader_period4", "陆吾青岚", [416550603, 416560485, 416570479, 416500537, 416510508, 416540515, 416520498, 416530485], [498510329, 498510330, 498510331, 498510333, 498510334, 498510336, 498510332, 498510335]),
     ];
 
-    private static readonly FrozenDictionary<int, DragonRobeProfile> ByCoatItemId = BuildCoatIndex();
+    private static readonly FrozenDictionary<int, (DragonRobeProfile Profile, int Index)> ByCoatItemId = BuildCoatIndex();
 
-    private static FrozenDictionary<int, DragonRobeProfile> BuildCoatIndex()
+    private static FrozenDictionary<int, (DragonRobeProfile Profile, int Index)> BuildCoatIndex()
     {
-        var map = new Dictionary<int, DragonRobeProfile>(Profiles.Length * 2);
-        foreach (var profile in Profiles)
+        var map = new Dictionary<int, (DragonRobeProfile Profile, int Index)>(Profiles.Length * 2);
+        for (int i = 0; i < Profiles.Length; i++)
         {
-            map[profile.NormalIds[3]] = profile;
-            map[profile.BattleIds[3]] = profile;
+            var profile = Profiles[i];
+            map[profile.NormalIds[3]] = (profile, i);
+            map[profile.BattleIds[3]] = (profile, i);
         }
         return map.ToFrozenDictionary();
     }
@@ -107,7 +125,13 @@ internal static class DragonRobeCatalog
     // 检测角色当前是否穿齐完整 8 件同系列神器龙袍（支持直接穿戴龙袍、穿戴神器克隆借用龙袍外观、或直接穿戴战斗形态）。
     public static DragonRobeProfile? Detect(Character character) => Detect(character.Inventory);
 
-    public static DragonRobeProfile? Detect(InventorySnapshot inventory)
+    public static DragonRobeProfile? Detect(InventorySnapshot inventory) =>
+        TryDetectWithIndex(inventory, out var profile, out _) ? profile : null;
+
+    public static bool TryDetectWithIndex(Character character, out DragonRobeProfile profile, out int profileIndex) =>
+        TryDetectWithIndex(character.Inventory, out profile, out profileIndex);
+
+    public static bool TryDetectWithIndex(InventorySnapshot inventory, out DragonRobeProfile profile, out int profileIndex)
     {
         Span<int> wornVisual = stackalloc int[8];
         foreach (var item in inventory.Items)
@@ -118,15 +142,33 @@ internal static class DragonRobeCatalog
             wornVisual[idx] = item.Avatar is { ClearAvatarId: > 0 } avatar ? avatar.ClearAvatarId : item.Core.ItemId;
         }
         int coatId = wornVisual[3];
-        if (coatId <= 0 || !ByCoatItemId.TryGetValue(coatId, out var profile))
-            return null;
+        if (coatId <= 0 || !ByCoatItemId.TryGetValue(coatId, out var entry))
+        {
+            profile = null!;
+            profileIndex = -1;
+            return false;
+        }
+        profile = entry.Profile;
+        profileIndex = entry.Index;
         for (int slot = 0; slot < 8; slot++)
         {
             int id = wornVisual[slot];
             if (id != profile.NormalIds[slot] && id != profile.BattleIds[slot])
-                return null;
+            {
+                profile = null!;
+                profileIndex = -1;
+                return false;
+            }
         }
-        return profile;
+        return true;
+    }
+
+    public static int ResolveProjectedCoatId(int profileIndex, bool battleForm, DragonRobeTownEffectPhase phase)
+    {
+        if (phase == DragonRobeTownEffectPhase.None || profileIndex < 0 || profileIndex >= Profiles.Length)
+            return 0;
+        int stateOffset = (int)phase - 1;
+        return (battleForm ? BattleCoatProjectionBase : NormalCoatProjectionBase) + profileIndex * 5 + stateOffset;
     }
 
     public static bool ShouldProjectBattleForm(Character character, bool inDungeon)
@@ -151,29 +193,51 @@ internal static class DragonRobeCatalog
         visualItemId = itemId;
         visualClearAvatarId = clearAvatarId;
         if (slot > 7 || !EffectsActive) return;
-        bool want = inDungeon
+        bool wantBattle = inDungeon
             ? (character.DragonRobe?.DungeonAutoBattle ?? true)
             : (character.DragonRobe?.TownBattleForm ?? false);
-        if (!want) return;
-        if (Detect(character) is not { } profile) return;
-        int battleId = profile.BattleIds[slot];
-        if (clearAvatarId > 0)
-            visualClearAvatarId = battleId;
+        var phase = inDungeon
+            ? DragonRobeTownEffectPhase.None
+            : (character.DragonRobe?.TownEffectPhase ?? DragonRobeTownEffectPhase.None);
+        if (!wantBattle && phase == DragonRobeTownEffectPhase.None) return;
+        if (!TryDetectWithIndex(character, out var profile, out int profileIndex)) return;
+
+        int targetId;
+        if (slot == 3 && !inDungeon && phase != DragonRobeTownEffectPhase.None)
+            targetId = ResolveProjectedCoatId(profileIndex, wantBattle, phase);
+        else if (wantBattle)
+            targetId = profile.BattleIds[slot];
         else
-            visualItemId = battleId;
+            return;
+
+        if (clearAvatarId > 0)
+            visualClearAvatarId = targetId;
+        else
+            visualItemId = targetId;
     }
 
-    // 若角色卸下龙袍部件导致不再满足 8 件套，自动清理城镇骑乘与城镇变身状态。
+    // 若角色卸下龙袍部件导致不再满足 8 件套，自动清理城镇骑乘、神兽召唤、瞬态动画与城镇战斗形态。
     public static Character ReconcileState(Character character)
     {
         bool riding = character.Disguise is { SourceItemId: DragonRideSourceItemId };
-        bool townBattle = character.DragonRobe?.TownBattleForm == true;
-        if (!riding && !townBattle) return character;
+        var dr = character.DragonRobe;
+        bool townBattle = dr?.TownBattleForm == true;
+        bool summonActive = dr?.SummonActive == true;
+        bool hasPhase = dr is { TownEffectPhase: not DragonRobeTownEffectPhase.None };
+        if (!riding && !townBattle && !summonActive && !hasPhase) return character;
         if (Detect(character) is not null) return character;
         return character with
         {
             Disguise = riding ? null : character.Disguise,
-            DragonRobe = townBattle ? (character.DragonRobe! with { TownBattleForm = false }) : character.DragonRobe
+            DragonRobe = dr is not null
+                ? dr with
+                {
+                    TownBattleForm = false,
+                    SummonActive = false,
+                    TownEffectPhase = DragonRobeTownEffectPhase.None,
+                    TownEffectToken = dr.TownEffectToken + 1
+                }
+                : null
         };
     }
 }

@@ -173,13 +173,22 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
 
     public bool Disconnect(string account) => online.Disconnect(account);
 
-    public async Task<(bool Ok, string Message)> ExecuteDragonRobeActionAsync(string account, string action)
+    public DfoServer.Game.Session.DragonRobeStatusSnapshot ReadDragonRobeStatus(string account)
+    {
+        var conn = online.FindConnectionByAccount(account);
+        if (conn?.ReadDragonRobeStatus is { } read)
+            return read();
+        return DfoServer.Game.Session.GameSession.BuildDragonStatusSnapshot(
+            DfoServer.Game.Characters.DragonRobeCatalog.EffectsActive, false, null, false, false, false);
+    }
+
+    public async Task<(bool Ok, string Message, DfoServer.Game.Session.DragonRobeStatusSnapshot State)> ExecuteDragonRobeActionAsync(string account, string action)
     {
         var conn = online.FindConnectionByAccount(account);
         if (conn?.ExecuteDragonRobe is not { } run)
-            return (false, "当前账号未登录游戏世界，请先进入城镇后再触发龙袍热键。");
-        string msg = await run(action);
-        return (true, msg);
+            return (false, "当前账号未登录游戏世界，请先进入城镇后再触发龙袍热键。", ReadDragonRobeStatus(account));
+        var res = await run(action);
+        return (res.Accepted, res.Message, res.State);
     }
 
     string QuickPath => Path.Combine(options.DataDirectory, "gm-quick-items.json");

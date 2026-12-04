@@ -25,7 +25,8 @@ internal sealed record ChatProbeConnection(int ConnectionId, GameSession Session
     // 仅限带角色身份守卫的受控展示；旧诊断Probe保持原行为。
     public Func<ushort, byte[], string, Func<bool>, bool>? GuardedProbe { get; init; }
     public Action? RefreshFatigue { get; init; }
-    public Func<string, Task<string>>? ExecuteDragonRobe { get; init; }
+    public Func<string, Task<DragonRobeCommandResult>>? ExecuteDragonRobe { get; init; }
+    public Func<DragonRobeStatusSnapshot>? ReadDragonRobeStatus { get; init; }
 }
 
 // GM、在线协议与聊天共用同一会话索引，不复制角色或就绪状态。
@@ -52,9 +53,10 @@ internal sealed class OnlineSessionDirectory
     public void RegisterConnection(int connectionId, GameSession session, Action<ushort, byte[], string> probe,
         OnlineExpertJobConnection? expertJob = null, OnlineMarriageConnection? marriage = null,
         Func<ushort, byte[], string, Func<bool>, bool>? guardedProbe = null, Action? refreshFatigue = null,
-        Func<string, Task<string>>? executeDragonRobe = null) =>
+        Func<string, Task<DragonRobeCommandResult>>? executeDragonRobe = null,
+        Func<DragonRobeStatusSnapshot>? readDragonRobeStatus = null) =>
         connections.Set(connectionId, new(connectionId, session, probe, expertJob, marriage)
-            { GuardedProbe = guardedProbe, RefreshFatigue = refreshFatigue, ExecuteDragonRobe = executeDragonRobe });
+            { GuardedProbe = guardedProbe, RefreshFatigue = refreshFatigue, ExecuteDragonRobe = executeDragonRobe, ReadDragonRobeStatus = readDragonRobeStatus });
 
     public ChatProbeConnection? FindConnectionByAccount(string account)
     {

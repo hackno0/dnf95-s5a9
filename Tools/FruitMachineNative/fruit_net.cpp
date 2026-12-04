@@ -302,19 +302,23 @@ bool HttpRequestJson(const std::string& baseUrl, const wchar_t* method, const st
 }
 
 struct NetTask {
-    enum Kind { RefreshState, LoadLeaderboard, Spin } kind;
+    enum Kind { RefreshState, LoadLeaderboard, Spin, PollDragonState, TriggerDragonAction } kind;
     std::string period;
     std::string mode;
+    std::string dragonAction;
     std::wstring charName;
     int bets[8] = {};
 };
 
 FruitSharedState* g_state = nullptr;
 std::atomic<bool>* g_dirty = nullptr;
+std::atomic<bool>* g_dragonDirty = nullptr;
 std::mutex g_qMtx;
 std::condition_variable g_qCv;
 std::queue<NetTask> g_queue;
 std::atomic<bool> g_running{false};
+std::atomic<bool> g_dragonPollQueued{false};
+DWORD g_lastServerInfoPollTick = 0;
 std::thread g_worker;
 
 std::string GetEnvStr(const char* name) {
@@ -528,6 +532,111 @@ void HandleSpin(const std::wstring& charName, const int bets[8]) {
     }
 }
 
+void ApplyDragonStateJson(const JVal* stVal) {
+    if (!stVal || stVal->type != JVal::Object || !g_state) return;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(g_state->mtx);
+        auto& d = g_state->dragon;
+        bool nEnabled = stVal->BoolVal("enabled", false);
+        bool nInTown = stVal->BoolVal("inTown", false);
+        bool nEligible = stVal->BoolVal("eligible", false);
+        int nPeriod = stVal->Int("period", 1);
+        std::wstring nName = Utf8ToWide(stVal->Str("displayName", ""));
+        bool nSummon = stVal->BoolVal("summonActive", false);
+        bool nRide = stVal->BoolVal("rideActive", false);
+        bool nBattle = stVal->BoolVal("townBattleForm", false);
+        std::wstring lIdle = Utf8ToWide(stVal->Str("leftIdleLabel", "召唤"));
+        std::wstring lAct = Utf8ToWide(stVal->Str("leftActiveLabel", "解除\n召唤"));
+        std::wstring rIdle = Utf8ToWide(stVal->Str("rightIdleLabel", (nPeriod == 1 || nPeriod == 3) ? "骑乘" : "变身"));
+        std::wstring rAct = Utf8ToWide(stVal->Str("rightActiveLabel", (nPeriod == 1 || nPeriod == 3) ? "解除\n骑乘" : "解除\n变身"));
+
+        if (!d.initialized || d.enabled != nEnabled || d.inTown != nInTown || d.eligible != nEligible ||
+            d.period != nPeriod || d.displayName != nName || d.summonActive != nSummon ||
+            d.rideActive != nRide || d.townBattleForm != nBattle ||
+            d.leftIdleLabel != lIdle || d.leftActiveLabel != lAct ||
+            d.rightIdleLabel != rIdle || d.rightActiveLabel != rAct) {
+            changed = true;
+        }
+        d.initialized = true;
+        d.enabled = nEnabled;
+        d.inTown = nInTown;
+        d.eligible = nEligible;
+        d.period = nPeriod;
+        d.displayName = std::move(nName);
+        d.summonActive = nSummon;
+        d.rideActive = nRide;
+        d.townBattleForm = nBattle;
+        d.leftIdleLabel = std::move(lIdle);
+        d.leftActiveLabel = std::move(lAct);
+        d.rightIdleLabel = std::move(rIdle);
+        d.rightActiveLabel = std::move(rAct);
+    }
+    if (changed && g_dragonDirty) g_dragonDirty->store(true);
+}
+
+void HandlePollDragonState() {
+    g_dragonPollQueued.store(false);
+    if (!g_state) return;
+
+    std::string baseUrl, acct, tok;
+    {
+        std::lock_guard<std::mutex> lk(g_state->mtx);
+        baseUrl = g_state->opsBaseUrl;
+        acct = g_state->account;
+        tok = g_state->playerToken;
+    }
+
+    // 同步服务端水果机开关（每 5 秒检查一次，保证 GM 后台实时切换城镇 1186 按钮显隐）
+    DWORD now = GetTickCount();
+    if (now - g_lastServerInfoPollTick >= 5000 || g_lastServerInfoPollTick == 0) {
+        g_lastServerInfoPollTick = now;
+        int stInfo = 0; std::string infoBody;
+        if (HttpRequestJson(baseUrl, L"GET", "/api/public/server-info", "", "", stInfo, infoBody) && stInfo == 200) {
+            auto infoRoot = ParseJson(infoBody);
+            std::lock_guard<std::mutex> lk(g_state->mtx);
+            g_state->featureEnabled = infoRoot.BoolVal("fruitMachineEnabled", true);
+        }
+    }
+
+    if (acct.empty() || tok.empty()) return;
+
+    std::string reqBody = "{\"account\":\"" + JsonEscape(acct) + "\"}";
+    int st = 0; std::string body;
+    if (!HttpRequestJson(baseUrl, L"POST", "/api/public/dragon-state", tok, reqBody, st, body) || st != 200)
+        return;
+
+    auto root = ParseJson(body);
+    if (!root.BoolVal("ok", false)) return;
+    ApplyDragonStateJson(root.Get("state"));
+}
+
+void HandleTriggerDragonAction(const std::string& action) {
+    if (!g_state) return;
+    std::string baseUrl, acct, tok;
+    {
+        std::lock_guard<std::mutex> lk(g_state->mtx);
+        baseUrl = g_state->opsBaseUrl;
+        acct = g_state->account;
+        tok = g_state->playerToken;
+    }
+
+    if (!acct.empty() && !tok.empty() && !action.empty()) {
+        std::string reqBody = "{\"account\":\"" + JsonEscape(acct) + "\",\"action\":\"" + JsonEscape(action) + "\"}";
+        int st = 0; std::string body;
+        if (HttpRequestJson(baseUrl, L"POST", "/api/public/dragon-action", tok, reqBody, st, body)) {
+            auto root = ParseJson(body);
+            ApplyDragonStateJson(root.Get("state"));
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_state->mtx);
+        g_state->dragon.actionInFlight = false;
+    }
+    if (g_dragonDirty) g_dragonDirty->store(true);
+}
+
 void WorkerLoop() {
     while (g_running.load()) {
         NetTask task;
@@ -541,6 +650,8 @@ void WorkerLoop() {
         if (task.kind == NetTask::RefreshState) HandleRefreshState();
         else if (task.kind == NetTask::LoadLeaderboard) HandleLeaderboard(task.period, task.mode);
         else if (task.kind == NetTask::Spin) HandleSpin(task.charName, task.bets);
+        else if (task.kind == NetTask::PollDragonState) HandlePollDragonState();
+        else if (task.kind == NetTask::TriggerDragonAction) HandleTriggerDragonAction(task.dragonAction);
     }
 }
 
@@ -593,12 +704,39 @@ void FruitNetRequestLeaderboard(const std::string& period, const std::string& mo
     g_qCv.notify_one();
 }
 
+void FruitNetSetDragonDirty(std::atomic<bool>* dragonDirty) {
+    g_dragonDirty = dragonDirty;
+}
+
 void FruitNetRequestSpin(const std::wstring& charName, const int bets[8]) {
     if (!g_running.load()) return;
     std::lock_guard<std::mutex> lk(g_qMtx);
     NetTask t{NetTask::Spin};
     t.charName = charName;
     memcpy(t.bets, bets, sizeof(t.bets));
+    g_queue.push(std::move(t));
+    g_qCv.notify_one();
+}
+
+void FruitNetPollDragonState() {
+    if (!g_running.load()) return;
+    if (g_dragonPollQueued.exchange(true)) return;
+    std::lock_guard<std::mutex> lk(g_qMtx);
+    g_queue.push(NetTask{NetTask::PollDragonState});
+    g_qCv.notify_one();
+}
+
+void FruitNetTriggerDragonAction(const std::string& action) {
+    if (!g_running.load() || !g_state) return;
+    {
+        std::lock_guard<std::mutex> lk(g_state->mtx);
+        if (g_state->dragon.actionInFlight) return;
+        g_state->dragon.actionInFlight = true;
+    }
+    if (g_dragonDirty) g_dragonDirty->store(true);
+    std::lock_guard<std::mutex> lk(g_qMtx);
+    NetTask t{NetTask::TriggerDragonAction};
+    t.dragonAction = action;
     g_queue.push(std::move(t));
     g_qCv.notify_one();
 }

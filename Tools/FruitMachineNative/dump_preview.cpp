@@ -1,11 +1,11 @@
 #include "fruit_ui.h"
+#include "dragon_ui.h"
 #include <windows.h>
 #include <cstdio>
 
-int wmain(int argc, wchar_t** argv) {
-    const wchar_t* panelOut = (argc > 1) ? argv[1] : L"native_panel.png";
-    const wchar_t* iconOut = (argc > 2) ? argv[2] : L"native_icon.png";
-    bool ok = FruitUiDumpPng(panelOut, iconOut);
-    printf("FruitUiDumpPng => %s\n", ok ? "OK" : "FAIL");
-    return ok ? 0 : 1;
+int main(int argc, char** argv) {
+    bool ok = DragonUiDumpPreviewPng(L"dragon_idle_4x.png", L"dragon_active_4x.png");
+    bool ok2 = FruitUiDumpPng(L"native_panel.png");
+    printf("DragonUiDumpPreviewPng => %s | FruitUiDumpPng => %s\n", ok ? "OK" : "FAIL", ok2 ? "OK" : "FAIL");
+    return (ok && ok2) ? 0 : 1;
 }

@@ -1456,26 +1456,45 @@ app.MapPost("/api/public/privilege/claim", async (HttpContext ctx, PublicClaimRe
     return Results.Json(ok ? new { ok = true, message = msg } : new { ok = false, error = msg }, statusCode: ok ? 200 : 400);
 });
 
-// 玩家登录器零注入龙袍热键通道（Alt+1 战斗形态 / Alt+2 城镇骑乘 / Alt+3 进图自动变身开关）
+// 玩家龙袍状态查询通道（由原生版本内置城镇按钮每 2 秒轮询，仅传 account + X-Player-Token）
+app.MapPost("/api/public/dragon-state", async (HttpContext ctx, PublicAccountReq req, DfoGmProxy proxy, CancellationToken ct) =>
+{
+    string acct = (req.Account ?? "").Trim().ToLowerInvariant();
+    if (!accountRegex.IsMatch(acct))
+        return Results.Json(new { ok = false, error = "账号格式无效" }, statusCode: 400);
+    if (!ValidatePlayerToken(ctx, acct))
+        return Results.Json(new { ok = false, error = "登录态已过期，请在登录器重新验证账号" }, statusCode: 401);
+
+    using var doc = await proxy.GetJsonAsync($"/api/dragon/state?account={Uri.EscapeDataString(acct)}", ct);
+    if (doc is null || !doc.RootElement.TryGetProperty("state", out var stateEl))
+        return Results.Json(new { ok = false, error = "无法读取游戏服务端龙袍状态" }, statusCode: 503);
+
+    return Results.Json(new { ok = true, state = stateEl.Clone() });
+});
+
+// 玩家登录器与游戏内城镇按钮龙袍操作通道（summon 召唤 / ride 骑乘或变身 / town_battle 战斗形态 / dungeon_battle 进图自动变身 / status）
 app.MapPost("/api/public/dragon-action", async (HttpContext ctx, PublicDragonActionReq req, DfoGmProxy proxy, CancellationToken ct) =>
 {
     string acct = (req.Account ?? "").Trim().ToLowerInvariant();
     string action = (req.Action ?? "").Trim().ToLowerInvariant();
-    if (!accountRegex.IsMatch(acct) || action is not ("ride" or "town_battle" or "dungeon_battle" or "status"))
+    if (!accountRegex.IsMatch(acct) || action is not ("summon" or "ride" or "town_battle" or "dungeon_battle" or "status"))
         return Results.Json(new { ok = false, error = "龙袍请求参数无效" }, statusCode: 400);
     if (!ValidatePlayerToken(ctx, acct))
         return Results.Json(new { ok = false, error = "登录态已过期，请在登录器重新验证账号" }, statusCode: 401);
 
     var (ok, detail) = await proxy.PostJsonAsync("/api/dragon/action", new { account = acct, action }, ct);
     string msg = detail;
+    JsonElement? state = null;
     try
     {
         using var doc = JsonDocument.Parse(detail);
         if (doc.RootElement.TryGetProperty("message", out var m) && m.GetString() is { Length: > 0 } s) msg = s;
         else if (doc.RootElement.TryGetProperty("error", out var e) && e.GetString() is { Length: > 0 } es) msg = es;
+        if (doc.RootElement.TryGetProperty("state", out var st) && st.ValueKind == JsonValueKind.Object)
+            state = st.Clone();
     }
     catch (JsonException) { }
-    return Results.Json(new { ok, message = msg }, statusCode: ok ? 200 : 400);
+    return Results.Json(new { ok, message = msg, state }, statusCode: ok ? 200 : 400);
 });
 
 // 仅允许本机回环调用（由 DfoServer 聊天指令 /cdk、/特权、/新手礼、/深渊榜、/战力榜 内部触发）

@@ -39,6 +39,11 @@ internal static class Program
                     NpkOverlayPacker.PackSafeOverlay(args[1], args[2], args[3], args[4]);
                     return 0;
 
+                case "patch-dragon-hud":
+                    if (args.Length < 3) { PrintUsage(); return 1; }
+                    DragonRobePvfBuilder.PatchDragonHud(args[1], args[2]);
+                    return 0;
+
                 default:
                     PrintUsage();
                     return 1;
@@ -58,5 +63,6 @@ internal static class Program
         Console.WriteLine("  audit-npk <npk90Dir> <npk95Dir> <outDir> [client_artifacts.csv]");
         Console.WriteLine("  fuse <pvf90> <pvf95> <outDir> [--include-cosmetics]");
         Console.WriteLine("  pack-npk-overlay <npkAuditJson> <npk95Dir> <outNpkDir> <mode:copy-safe|pack-delta>");
+        Console.WriteLine("  patch-dragon-hud <srcPvf> <outPvf>");
     }
 }
