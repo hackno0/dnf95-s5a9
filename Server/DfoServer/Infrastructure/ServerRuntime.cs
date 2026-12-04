@@ -187,7 +187,8 @@ internal static class ServerRuntime
         var accounts = new AuthenticationService(
             new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")),
             allowAutoRegister: options.AllowAutoRegister);
-        accounts.EnsureDevelopmentAccount();
+        if (options.AllowAutoRegister)
+            accounts.EnsureDevelopmentAccount();
         // 网吧身份缺省开启；GM 的 pc-room on/off 先落盘 pc-room.json，重启沿上次选择。
         var supportStore = new Game.Settings.SupportCompanionStore(options.DataDirectory);
         var accountSupportStore = new AccountSupportSelectionStore(options.DataDirectory);

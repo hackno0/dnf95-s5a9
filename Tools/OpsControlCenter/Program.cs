@@ -33,10 +33,12 @@ builder.Services.AddSingleton<ServerConsoleService>();
 builder.Services.AddSingleton<GmWorkbenchService>();
 builder.Services.AddSingleton<FruitMachineService>();
 builder.Services.AddSingleton<ActivitySchedulerService>();
+builder.Services.AddSingleton<PublicRateLimiter>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SqliteBackupService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SystemTelemetryService>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ActivitySchedulerService>());
 builder.Services.AddHostedService<AbyssSyncService>();
+builder.Services.AddHostedService<DfoServerWatchdogService>();
 
 var app = builder.Build();
 var db = app.Services.GetRequiredService<OpsDatabase>();
@@ -97,9 +99,15 @@ bool ValidatePlayerToken(HttpContext ctx, string expectedAccount)
 
 string ClientIp(HttpContext ctx)
 {
-    string? fwd = ctx.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-    if (!string.IsNullOrWhiteSpace(fwd)) return fwd.Split(',')[0].Trim();
-    return ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var remote = ctx.Connection.RemoteIpAddress;
+    if (remote is { IsIPv4MappedToIPv6: true }) remote = remote.MapToIPv4();
+    // 仅本机反向代理时采信 X-Forwarded-For，防止公网直接连接伪造请求头绕过 IP 封禁/限流。
+    if (remote is not null && IPAddress.IsLoopback(remote))
+    {
+        string? fwd = ctx.Request.Headers["X-Forwarded-For"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(fwd)) return fwd.Split(',')[0].Trim();
+    }
+    return remote?.ToString() ?? "unknown";
 }
 
 string? GetAdminUser(HttpContext ctx)
@@ -277,7 +285,7 @@ app.MapPost("/api/admin/settings", (HttpContext ctx, OpsControlOptions updated) 
     return Results.Json(new { ok = true });
 });
 
-app.MapGet("/api/admin/backups", (SqliteBackupService bk) => Results.Json(new { ok = true, backups = bk.ListBackups() }));
+app.MapGet("/api/admin/backups", (SqliteBackupService bk) => Results.Json(new { ok = true, backups = bk.ListBackups(), nextAutoBackupUtc = bk.NextAutoBackupUtc }));
 app.MapPost("/api/admin/backups/now", (HttpContext ctx, SqliteBackupService bk) =>
 {
     string admin = (string)ctx.Items["admin"]!;
@@ -1094,7 +1102,7 @@ app.MapGet("/api/public/server-info", async (DfoGmProxy proxy, UpdateManifestSer
     });
 });
 
-app.MapPost("/api/public/register", async (HttpContext ctx, PublicRegisterReq req, DfoGmProxy proxy, CancellationToken ct) =>
+app.MapPost("/api/public/register", async (HttpContext ctx, PublicRegisterReq req, DfoGmProxy proxy, PublicRateLimiter rateLimiter, CancellationToken ct) =>
 {
     string ip = ClientIp(ctx);
     string acct = (req.Account ?? "").Trim().ToLowerInvariant();
@@ -1104,6 +1112,8 @@ app.MapPost("/api/public/register", async (HttpContext ctx, PublicRegisterReq re
 
     if (db.FindActiveBanReason("ip", ip) is { } ipBan)
         return Results.Json(new { ok = false, error = "当前 IP 已被限制注册: " + ipBan }, statusCode: 403);
+    if (!rateLimiter.TryConsume("reg-ip:" + ip, 10, TimeSpan.FromMinutes(10)))
+        return Results.Json(new { ok = false, error = "注册请求过于频繁，请稍后再试" }, statusCode: 429);
 
     var policy = db.GetRegisterPolicy();
     if (policy.Mode == "closed") return Results.Json(new { ok = false, error = "当前已关闭新账号注册" }, statusCode: 403);
@@ -1120,7 +1130,11 @@ app.MapPost("/api/public/register", async (HttpContext ctx, PublicRegisterReq re
     }
 
     var (regOk, regDetail) = await proxy.RegisterAccountAsync(acct, pwd, ct);
-    if (!regOk) return Results.Json(new { ok = false, error = "注册失败: " + regDetail }, statusCode: 400);
+    if (!regOk)
+    {
+        if (usedInvite is not null) db.ReleaseConsumedInvite(usedInvite.Code);
+        return Results.Json(new { ok = false, error = "注册失败: " + regDetail }, statusCode: 400);
+    }
 
     db.RecordRegistration(acct, ip, usedInvite?.Code, policy);
     db.AppendAudit("public", "player-register", acct, $"ip={ip}, invite={usedInvite?.Code ?? "-"}", true);
@@ -1135,7 +1149,7 @@ app.MapPost("/api/public/register", async (HttpContext ctx, PublicRegisterReq re
     });
 });
 
-app.MapPost("/api/public/login", async (HttpContext ctx, PublicLoginReq req, DfoGmProxy proxy, CancellationToken ct) =>
+app.MapPost("/api/public/login", async (HttpContext ctx, PublicLoginReq req, DfoGmProxy proxy, PublicRateLimiter rateLimiter, CancellationToken ct) =>
 {
     string ip = ClientIp(ctx);
     string acct = (req.Account ?? "").Trim().ToLowerInvariant();
@@ -1148,13 +1162,25 @@ app.MapPost("/api/public/login", async (HttpContext ctx, PublicLoginReq req, Dfo
     if (db.FindActiveBanReason("account", acct) is { } acctBan)
         return Results.Json(new { ok = false, error = "该账号已被封禁: " + acctBan }, statusCode: 403);
 
+    var loginWindow = TimeSpan.FromMinutes(5);
+    if (rateLimiter.IsRateLimited("login-ip:" + ip, 12, loginWindow) ||
+        rateLimiter.IsRateLimited("login-acct:" + acct, 12, loginWindow))
+        return Results.Json(new { ok = false, error = "登录尝试过于频繁，请 5 分钟后再试" }, statusCode: 429);
+
     // 通过 DfoServer 原生 PBKDF2-SHA256 严格验证账号与密码
     var (verifyOk, verifyDetail) = await proxy.VerifyAccountAsync(acct, pwd, ct);
     if (!verifyOk)
     {
-        int code = verifyDetail.Contains("未运行") ? 503 : 401;
+        bool unavailable = verifyDetail.Contains("未运行");
+        if (!unavailable)
+        {
+            rateLimiter.RecordHit("login-ip:" + ip, loginWindow);
+            rateLimiter.RecordHit("login-acct:" + acct, loginWindow);
+        }
+        int code = unavailable ? 503 : 401;
         return Results.Json(new { ok = false, error = verifyDetail }, statusCode: code);
     }
+    rateLimiter.Clear("login-acct:" + acct);
 
     db.RecordAccountLogin(acct, ip);
 
@@ -1248,16 +1274,19 @@ async Task<(bool Ok, string Message)> ExecuteRedeemCdkCoreAsync(
 
 async Task<(bool Ok, string Message)> ExecuteClaimRegisterBonusCoreAsync(string acct, string chName, DfoGmProxy proxy, CancellationToken ct)
 {
-    var bonus = db.GetRegisterBonus(acct);
-    if (bonus is null || bonus.Value.Status != "pending")
-        return (false, "无待领取的新手注册礼或已领取");
+    if (!db.TryReserveRegisterBonusClaim(acct, chName, out int pts, out string rawCur))
+        return (false, "无待领取的新手注册礼或正在领取中");
 
-    string curKey = bonus.Value.Currency is "token_cera" or "token-cera" ? "token-cera" : "cera";
-    var (ok, detail) = await proxy.AddCurrencyAsync(acct, chName, curKey, bonus.Value.Points, ct);
-    if (!ok) return (false, "发放失败（请先确保该角色已创建）: " + detail);
+    string curKey = rawCur is "token_cera" or "token-cera" ? "token-cera" : "cera";
+    var (ok, detail) = await proxy.AddCurrencyAsync(acct, chName, curKey, pts, ct);
+    if (!ok)
+    {
+        db.ReleaseRegisterBonusClaim(acct);
+        return (false, "发放失败（请先确保该角色已创建）: " + detail);
+    }
 
-    db.TryMarkRegisterBonusGranted(acct, chName);
-    return (true, $"成功领取 {bonus.Value.Points} {(curKey == "cera" ? "点券" : "代币券")} 注册新手礼！");
+    db.CompleteRegisterBonusClaim(acct, chName);
+    return (true, $"成功领取 {pts} {(curKey == "cera" ? "点券" : "代币券")} 注册新手礼！");
 }
 
 async Task<(bool Ok, string Message)> ExecuteClaimPrivilegeCoreAsync(string acct, string chName, DfoGmProxy proxy, CancellationToken ct)

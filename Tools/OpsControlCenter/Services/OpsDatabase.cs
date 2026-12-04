@@ -408,6 +408,10 @@ public sealed class OpsDatabase
                 cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                 cmd.ExecuteNonQuery();
             }
+            // 启动恢复上次未完成的注册新手礼预占状态，避免进程异常中断导致玩家永久卡 claiming。
+            cmd.CommandText = "UPDATE register_bonus_ledger SET status='pending', character_name='' WHERE status='claiming' AND (granted_at IS NULL OR granted_at=0)";
+            cmd.Parameters.Clear();
+            cmd.ExecuteNonQuery();
         }
     }
 
@@ -681,6 +685,61 @@ public sealed class OpsDatabase
         return (r.GetString(0), r.GetInt32(1), r.GetString(2));
     }
 
+    public bool TryReserveRegisterBonusClaim(string account, string characterName, out int points, out string currency)
+    {
+        points = 0;
+        currency = "cera";
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var tx = conn.BeginTransaction();
+            using var sel = conn.CreateCommand();
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT points, currency FROM register_bonus_ledger WHERE account=$a AND status='pending'";
+            sel.Parameters.AddWithValue("$a", account);
+            using var r = sel.ExecuteReader();
+            if (!r.Read()) return false;
+            points = r.GetInt32(0);
+            currency = r.GetString(1);
+            r.Close();
+
+            using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = "UPDATE register_bonus_ledger SET status='claiming', character_name=$ch WHERE account=$a AND status='pending'";
+            upd.Parameters.AddWithValue("$a", account);
+            upd.Parameters.AddWithValue("$ch", characterName);
+            if (upd.ExecuteNonQuery() != 1) return false;
+            tx.Commit();
+            return true;
+        }
+    }
+
+    public void CompleteRegisterBonusClaim(string account, string characterName)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE register_bonus_ledger SET status='granted', character_name=$ch, granted_at=$now WHERE account=$a AND status='claiming'";
+            cmd.Parameters.AddWithValue("$a", account);
+            cmd.Parameters.AddWithValue("$ch", characterName);
+            cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void ReleaseRegisterBonusClaim(string account)
+    {
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE register_bonus_ledger SET status='pending', character_name='' WHERE account=$a AND status='claiming'";
+            cmd.Parameters.AddWithValue("$a", account);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public bool TryMarkRegisterBonusGranted(string account, string characterName)
     {
         lock (writeLock)
@@ -795,6 +854,19 @@ public sealed class OpsDatabase
             tx.Commit();
             consumed = row;
             return true;
+        }
+    }
+
+    public void ReleaseConsumedInvite(string code)
+    {
+        string norm = code.Trim().ToUpperInvariant();
+        lock (writeLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE invite_codes SET used_count = MAX(0, used_count - 1) WHERE code=$c AND used_count > 0";
+            cmd.Parameters.AddWithValue("$c", norm);
+            cmd.ExecuteNonQuery();
         }
     }
 

@@ -2,6 +2,19 @@
 
 本仓库基于上游 [ServerS5A9](https://gitgud.io/licocon/servers5a9)（`master` 分支提交 `cb12fd693fadf69c0127f746cf53d73ca3e7356d`，对应 95JP 2.2.7），遵循 `AGPL-3.0-only` 许可，保留全部原始版权、许可与第三方声明。
 
+## 2026-12-04（阶段 2 & 3：客户端显示补丁工具 + 开服安全、并发防刷与进程容灾加固）
+
+- **客户端显示修复补丁工具（`Tools/ClientPatches/20261203-display/` & `Docs/模块/`）**：
+  - 引入经 SHA256 严格校验的 `apply_client_delta.py`（频道标题 TLS 次序修复、`RuntimeLayout` 及团队安徒恩 4 卡兼容桥）与 `apply_exact_npk_delta.py`，默认内存校验、拒绝无备份覆盖。
+- **服务端安全收口（`Server/DfoServer/Infrastructure/ServerRuntime.cs`）**：
+  - 仅在 `AllowAutoRegister` 为 `On` 时自动初始化默认测试账号 `10000`；正式服传 `--auto-register Off` 时清库重建不再回种默认测试账号。
+- **运维控制中心安全、防并发刷取与自动容灾（`Tools/OpsControlCenter/`）**：
+  - **修复自动热备份死循环重置 Bug**（`SqliteBackupService.cs`）：修复原 `ExecuteAsync` 每 5 分钟将 `nextAutoBackupUtc` 重新延后 60 分钟导致整点自动备份永不触发的缺陷，并加锁保护调度状态。
+  - **修复新手注册礼并发双领漏洞与邀请码空耗**（`OpsDatabase.cs`、`Program.cs`）：新增事务级 `pending -> claiming -> granted/pending` 预占状态机及启动异常态恢复；注册底层失败时自动退回已扣减的邀请码次数。
+  - **防 `X-Forwarded-For` 伪造与公开接口防爆破限流**（`Program.cs`、`PublicRateLimiter.cs`）：仅本机回环反代才采信 `X-Forwarded-For`；为 `/api/public/login`（IP/账号 5 分钟内错误 12 次返回 429）和 `/api/public/register`（同 IP 10 分钟限 10 次返回 429）增加滑动窗口限流。
+  - **游戏服开机自启与崩溃看门狗**（`OpsConfig.cs`、`ServerProcessManager.cs`、`DfoServerWatchdogService.cs`）：新增 `AutoStartDfoServer` 与 `AutoRestartOnCrash`（带主动停服标记隔离与 10 分钟 5 次熔断保护）。
+  - **水果机高倍溢出与断连漏发修复**（`FruitMachineService.cs`）：总返分全程改用 `long` 计算防极端溢出；中奖发奖阶段脱离 HTTP 取消令牌并支持最多 3 次短暂异常自动重试。
+
 ## 2026-12-04（多人联机稳定性移植与基线自测修复）
 
 - **组队与决斗场 64 路 UDP 联机中继（`Network/Relay/`）**：

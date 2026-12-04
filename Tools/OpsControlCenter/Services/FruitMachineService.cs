@@ -363,41 +363,55 @@ public sealed class FruitMachineService(OpsDatabase db, DfoGmProxy proxy)
                 hitTiles.AddRange(bonusTiles);
             }
 
-            // 计算命中详情与总返分
+            // 计算命中详情与总返分（全程使用 long 防极端倍投乘法溢出）
             var hits = new List<FruitHitDetail>();
-            int totalWin = 0;
+            long totalWinLong = 0;
             int maxMult = 0;
             foreach (var t in hitTiles)
             {
                 int betOnSym = bets.TryGetValue(t.Symbol, out int b) ? b : 0;
-                int winPts = betOnSym * t.Multiplier;
-                totalWin += winPts;
-                if (winPts > 0 && t.Multiplier > maxMult) maxMult = t.Multiplier;
+                long winPtsLong = (long)betOnSym * t.Multiplier;
+                int winPts = (int)Math.Min(int.MaxValue, winPtsLong);
+                totalWinLong += winPtsLong;
+                if (winPtsLong > 0 && t.Multiplier > maxMult) maxMult = t.Multiplier;
                 hits.Add(new FruitHitDetail(t.Index, t.Symbol, t.Name, t.Multiplier, betOnSym, winPts));
             }
+            int totalWin = (int)Math.Min(int.MaxValue, totalWinLong);
             if (maxMult == 0 && hitTiles.Count > 0)
                 maxMult = hitTiles.Max(h => h.Multiplier);
 
             int payoutCera = 0;
             long finalCera = balanceAfterSub;
-            if (totalWin > 0)
+            bool payoutDeferred = false;
+            if (totalWinLong > 0)
             {
-                long payoutLong = (long)totalWin * cfg.CeraPerPoint;
+                long payoutLong = totalWinLong * cfg.CeraPerPoint;
                 payoutCera = (int)Math.Min(int.MaxValue, payoutLong);
-                var (addOk, addDetail) = await proxy.PostJsonAsync("/api/account-currency", new
+                bool addOk = false;
+                string addDetail = "";
+                int[] retryDelaysMs = [150, 400];
+                for (int attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
                 {
-                    account = acct,
-                    key = "cera",
-                    op = "add",
-                    amount = payoutCera,
-                    confirm = true
-                }, ct);
+                    // 已扣款且结果已产生，发放点券独立于 HTTP 请求取消令牌，避免前端断连导致漏发奖金。
+                    (addOk, addDetail) = await proxy.PostJsonAsync("/api/account-currency", new
+                    {
+                        account = acct,
+                        key = "cera",
+                        op = "add",
+                        amount = payoutCera,
+                        confirm = true
+                    }, CancellationToken.None);
+                    if (addOk) break;
+                    if (attempt < retryDelaysMs.Length)
+                        await Task.Delay(retryDelaysMs[attempt], CancellationToken.None);
+                }
                 if (addOk)
                 {
                     finalCera = ParseCeraFromPostDetail(addDetail, balanceAfterSub + payoutCera);
                 }
                 else
                 {
+                    payoutDeferred = true;
                     // 极少数异常时记录审计，确保不丢失中奖线索
                     db.AppendAudit("fruit-machine", "payout-failed", $"{acct}/{activeChar}", $"winPts={totalWin}, payoutCera={payoutCera}, err={addDetail}", false);
                 }
@@ -416,6 +430,12 @@ public sealed class FruitMachineService(OpsDatabase db, DfoGmProxy proxy)
                     ? $"【幸运追奖·{bonusLabel}】"
                     : $"【{landingTile.Name} ×{landingTile.Multiplier}】";
                 jackpotText = $"恭喜勇士「{activeChar}」在幸运水果机命中 {hitDesc}，赢得 {totalWin:N0} 积分（{payoutCera:N0} 点券）！";
+            }
+            if (payoutDeferred)
+            {
+                jackpotText = string.IsNullOrEmpty(jackpotText)
+                    ? "（奖金入账暂延迟，系统已记录流水，请联系管理员补发）"
+                    : jackpotText + "（奖金入账暂延迟，系统已记录流水，请联系管理员补发）";
             }
 
             string betsJson = JsonSerializer.Serialize(bets, OpsControlOptions.Json);

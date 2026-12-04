@@ -39,6 +39,10 @@ public sealed class OpsControlOptions
     public int AutoBackupIntervalMinutes { get; set; } = 60;
     public int AutoBackupKeepCount { get; set; } = 20;
 
+    // 进程托管守护（控制中心启动自动拉起游戏服 + 意外崩溃自动拉起）
+    public bool AutoStartDfoServer { get; set; } = true;
+    public bool AutoRestartOnCrash { get; set; } = true;
+
     public string GmWebBaseUrl => $"http://127.0.0.1:{GmWebPort}";
     public string GameDbPath => string.IsNullOrWhiteSpace(GameDataDir) ? "" : Path.Combine(GameDataDir, "game.db");
 

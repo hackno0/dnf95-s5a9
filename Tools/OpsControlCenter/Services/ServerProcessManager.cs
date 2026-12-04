@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Text;
 
 namespace OpsControlCenter.Services;
@@ -12,10 +13,30 @@ public sealed class ServerProcessManager : IAsyncDisposable
     private const int MaxLogLines = 2000;
     private Process? managedProcess;
     private DateTimeOffset? startedAt;
+    private bool intentionalStop;
 
     public ServerProcessManager(OpsControlOptions options)
     {
         this.options = options;
+    }
+
+    public bool IsIntentionalStop
+    {
+        get { lock (gate) return intentionalStop; }
+    }
+
+    public bool IsChannelPortListening()
+    {
+        if (options.ChannelPort is <= 0 or > 65535) return false;
+        try
+        {
+            using var tcp = new TcpClient();
+            return tcp.ConnectAsync(System.Net.IPAddress.Loopback, options.ChannelPort).Wait(300) && tcp.Connected;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public bool IsManagedRunning
@@ -59,6 +80,7 @@ public sealed class ServerProcessManager : IAsyncDisposable
     {
         lock (gate)
         {
+            intentionalStop = false;
             if (managedProcess is { HasExited: false })
                 return (false, $"游戏服务端已在运行（PID={managedProcess.Id}）");
             if (string.IsNullOrWhiteSpace(options.DfoServerExecutable) || !File.Exists(options.DfoServerExecutable))
@@ -133,7 +155,11 @@ public sealed class ServerProcessManager : IAsyncDisposable
     public async Task<(bool Ok, string Message)> StopGracefulAsync()
     {
         Process? proc;
-        lock (gate) proc = managedProcess;
+        lock (gate)
+        {
+            intentionalStop = true;
+            proc = managedProcess;
+        }
         if (proc is null || proc.HasExited)
             return (false, "当前无受控运行中的 DfoServer 进程");
 
@@ -192,6 +218,7 @@ public sealed class ServerProcessManager : IAsyncDisposable
         int killed = 0;
         lock (gate)
         {
+            intentionalStop = true;
             if (managedProcess is { HasExited: false })
             {
                 try { managedProcess.Kill(entireProcessTree: true); killed++; } catch { }

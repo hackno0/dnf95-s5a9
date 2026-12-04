@@ -25,7 +25,7 @@ public sealed class SqliteBackupService : BackgroundService
     private BackupRestoreState restoreState = new("idle", "", "暂无恢复任务", null, null, null, null);
 
     public string BackupDir => Path.Combine(options.OpsDataDir, "backups");
-    public DateTimeOffset? NextAutoBackupUtc => options.AutoBackupEnabled ? nextAutoBackupUtc : null;
+    public DateTimeOffset? NextAutoBackupUtc { get { lock (backupLock) return options.AutoBackupEnabled ? nextAutoBackupUtc : null; } }
     public BackupRestoreState CurrentRestoreState { get { lock (backupLock) return restoreState; } }
 
     public SqliteBackupService(OpsControlOptions options, OpsDatabase opsDb, ServerProcessManager procMgr)
@@ -54,10 +54,13 @@ public sealed class SqliteBackupService : BackgroundService
 
     public void ApplyActivePolicy(bool enabled, int intervalHours, int keepCount)
     {
-        options.AutoBackupEnabled = enabled;
-        options.AutoBackupIntervalMinutes = Math.Clamp(intervalHours, 1, 168) * 60;
-        options.AutoBackupKeepCount = Math.Clamp(keepCount, 1, 200);
-        nextAutoBackupUtc = enabled ? DateTimeOffset.UtcNow.AddMinutes(options.AutoBackupIntervalMinutes) : null;
+        lock (backupLock)
+        {
+            options.AutoBackupEnabled = enabled;
+            options.AutoBackupIntervalMinutes = Math.Clamp(intervalHours, 1, 168) * 60;
+            options.AutoBackupKeepCount = Math.Clamp(keepCount, 1, 200);
+            nextAutoBackupUtc = enabled ? DateTimeOffset.UtcNow.AddMinutes(options.AutoBackupIntervalMinutes) : null;
+        }
     }
 
     public (bool Ok, string Message, string? FileName) RunHotBackupNow(string trigger)
@@ -313,16 +316,45 @@ public sealed class SqliteBackupService : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            DateTimeOffset? scheduledUtc;
+            bool enabled;
             int mins = Math.Clamp(options.AutoBackupIntervalMinutes, 5, 10080);
-            nextAutoBackupUtc = options.AutoBackupEnabled ? DateTimeOffset.UtcNow.AddMinutes(mins) : null;
-            try { await Task.Delay(TimeSpan.FromMinutes(Math.Min(mins, 5)), stoppingToken); }
-            catch (OperationCanceledException) { break; }
-
-            if (options.AutoBackupEnabled && nextAutoBackupUtc.HasValue && DateTimeOffset.UtcNow >= nextAutoBackupUtc.Value)
+            lock (backupLock)
             {
-                RunHotBackupNow("auto");
-                nextAutoBackupUtc = DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(options.AutoBackupIntervalMinutes, 5, 10080));
+                enabled = options.AutoBackupEnabled;
+                if (!enabled)
+                {
+                    nextAutoBackupUtc = null;
+                    scheduledUtc = null;
+                }
+                else
+                {
+                    nextAutoBackupUtc ??= DateTimeOffset.UtcNow.AddMinutes(mins);
+                    scheduledUtc = nextAutoBackupUtc;
+                }
             }
+
+            TimeSpan delay = TimeSpan.FromMinutes(1);
+            if (enabled && scheduledUtc.HasValue)
+            {
+                TimeSpan remaining = scheduledUtc.Value - DateTimeOffset.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    RunHotBackupNow("auto");
+                    lock (backupLock)
+                    {
+                        nextAutoBackupUtc = options.AutoBackupEnabled
+                            ? DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(options.AutoBackupIntervalMinutes, 5, 10080))
+                            : null;
+                    }
+                    continue;
+                }
+                if (remaining < delay)
+                    delay = remaining < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : remaining;
+            }
+
+            try { await Task.Delay(delay, stoppingToken); }
+            catch (OperationCanceledException) { break; }
         }
     }
 }
