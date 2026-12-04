@@ -67,21 +67,30 @@ void EnsureWndProcHooked(HWND hwnd) {
 }
 
 void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDragon, bool drawFruit) {
-    // 仅保存/恢复本函数实际修改的 ~16 个固定管线状态（零 StateBlock / 零二次 BeginScene）
+    // 保存本函数会修改的状态；注意 D3D9 DrawPrimitiveUP 会清空 StreamSource(0) 与 Indices，必须显式保存恢复
     DWORD oldFvf = 0;
     IDirect3DVertexShader9* oldVs = nullptr;
     IDirect3DPixelShader9* oldPs = nullptr;
     IDirect3DVertexDeclaration9* oldDecl = nullptr;
     IDirect3DBaseTexture9* oldTex = nullptr;
+    IDirect3DVertexBuffer9* oldVb = nullptr;
+    UINT oldVbOffset = 0, oldVbStride = 0;
+    UINT oldVbFreq = 1;
+    IDirect3DIndexBuffer9* oldIb = nullptr;
+
     dev->GetFVF(&oldFvf);
     dev->GetVertexShader(&oldVs);
     dev->GetPixelShader(&oldPs);
     dev->GetVertexDeclaration(&oldDecl);
     dev->GetTexture(0, &oldTex);
+    dev->GetStreamSource(0, &oldVb, &oldVbOffset, &oldVbStride);
+    dev->GetStreamSourceFreq(0, &oldVbFreq);
+    dev->GetIndices(&oldIb);
 
     DWORD rsZ = D3DZB_TRUE, rsZw = TRUE, rsCull = D3DCULL_CCW, rsLight = TRUE;
     DWORD rsFog = FALSE, rsScissor = FALSE, rsAlphaTest = FALSE, rsSrgb = FALSE;
     DWORD rsAlphaBlend = FALSE, rsSrc = D3DBLEND_ONE, rsDst = D3DBLEND_ZERO, rsSepAlpha = FALSE;
+    DWORD rsColorWrite = 0x0Fu, rsBlendOp = D3DBLENDOP_ADD, rsStencil = FALSE;
     dev->GetRenderState(D3DRS_ZENABLE, &rsZ);
     dev->GetRenderState(D3DRS_ZWRITEENABLE, &rsZw);
     dev->GetRenderState(D3DRS_CULLMODE, &rsCull);
@@ -94,14 +103,20 @@ void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDra
     dev->GetRenderState(D3DRS_SRCBLEND, &rsSrc);
     dev->GetRenderState(D3DRS_DESTBLEND, &rsDst);
     dev->GetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, &rsSepAlpha);
+    dev->GetRenderState(D3DRS_COLORWRITEENABLE, &rsColorWrite);
+    dev->GetRenderState(D3DRS_BLENDOP, &rsBlendOp);
+    dev->GetRenderState(D3DRS_STENCILENABLE, &rsStencil);
 
     DWORD t0Cop = 0, t0Ca1 = 0, t0Ca2 = 0, t0Aop = 0, t0Aa1 = 0, t0Aa2 = 0, t1Cop = 0, t1Aop = 0;
+    DWORD t0Tci = 0, t0Ttf = 0;
     dev->GetTextureStageState(0, D3DTSS_COLOROP, &t0Cop);
     dev->GetTextureStageState(0, D3DTSS_COLORARG1, &t0Ca1);
     dev->GetTextureStageState(0, D3DTSS_COLORARG2, &t0Ca2);
     dev->GetTextureStageState(0, D3DTSS_ALPHAOP, &t0Aop);
     dev->GetTextureStageState(0, D3DTSS_ALPHAARG1, &t0Aa1);
     dev->GetTextureStageState(0, D3DTSS_ALPHAARG2, &t0Aa2);
+    dev->GetTextureStageState(0, D3DTSS_TEXCOORDINDEX, &t0Tci);
+    dev->GetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, &t0Ttf);
     dev->GetTextureStageState(1, D3DTSS_COLOROP, &t1Cop);
     dev->GetTextureStageState(1, D3DTSS_ALPHAOP, &t1Aop);
 
@@ -135,12 +150,17 @@ void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDra
     dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
     dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0Fu);
+    dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
     dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
     dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
     dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
     dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
     dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
     dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
     dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
     dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
@@ -164,6 +184,8 @@ void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDra
     dev->SetTextureStageState(0, D3DTSS_ALPHAOP, t0Aop);
     dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, t0Aa1);
     dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, t0Aa2);
+    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, t0Tci);
+    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, t0Ttf);
     dev->SetTextureStageState(1, D3DTSS_COLOROP, t1Cop);
     dev->SetTextureStageState(1, D3DTSS_ALPHAOP, t1Aop);
     dev->SetRenderState(D3DRS_ZENABLE, rsZ);
@@ -178,18 +200,24 @@ void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDra
     dev->SetRenderState(D3DRS_SRCBLEND, rsSrc);
     dev->SetRenderState(D3DRS_DESTBLEND, rsDst);
     dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, rsSepAlpha);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, rsColorWrite);
+    dev->SetRenderState(D3DRS_BLENDOP, rsBlendOp);
+    dev->SetRenderState(D3DRS_STENCILENABLE, rsStencil);
+
+    dev->SetStreamSource(0, oldVb, oldVbOffset, oldVbStride);
+    dev->SetStreamSourceFreq(0, oldVbFreq);
+    dev->SetIndices(oldIb);
+    if (oldVb) oldVb->Release();
+    if (oldIb) oldIb->Release();
 
     dev->SetTexture(0, oldTex);
-    if (oldDecl) {
-        if (oldFvf) {
-            dev->SetFVF(oldFvf);
-        } else {
-            dev->SetVertexDeclaration(oldDecl);
-        }
-        oldDecl->Release();
-    } else if (oldFvf) {
+    if (oldFvf != 0) {
         dev->SetFVF(oldFvf);
+    } else {
+        dev->SetVertexDeclaration(oldDecl);
     }
+    if (oldDecl) oldDecl->Release();
+
     dev->SetVertexShader(oldVs);
     dev->SetPixelShader(oldPs);
     if (oldTex) oldTex->Release();
@@ -197,9 +225,12 @@ void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDra
     if (oldPs) oldPs->Release();
 
     if (!g_loggedFirstDraw.exchange(true)) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "First fast EndScene overlay drawn! backbuf=%dx%d dragon=%d fruit=%d",
-                 bbW, bbH, (int)drawDragon, (int)drawFruit);
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "First fast EndScene overlay drawn! backbuf=%dx%d dragon=%d fruit=%d oldVb=0x%p stride=%u oldIb=0x%p oldFvf=0x%lx oldDecl=0x%p oldVs=0x%p oldPs=0x%p",
+                 bbW, bbH, (int)drawDragon, (int)drawFruit,
+                 (void*)oldVb, oldVbStride, (void*)oldIb, (unsigned long)oldFvf,
+                 (void*)oldDecl, (void*)oldVs, (void*)oldPs);
         LogNative(buf);
     }
 }
@@ -213,6 +244,27 @@ HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
         AradNativeInit();
     }
 
+    // 零开销快路径：当面板关闭且无龙袍按钮可显示时，直接放行原生 EndScene
+    bool drawFruit  = g_cachedInTown && FruitUiIsPanelOpen();
+    bool drawDragon = g_cachedInTown && DragonUiShouldRender();
+    if (drawFruit || drawDragon) {
+        IDirect3DSurface9* bb = nullptr;
+        IDirect3DSurface9* curRt = nullptr;
+        if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
+            if (SUCCEEDED(dev->GetRenderTarget(0, &curRt)) && curRt == bb) {
+                D3DSURFACE_DESC desc{};
+                if (SUCCEEDED(bb->GetDesc(&desc)) && desc.Width >= 320 && desc.Height >= 240) {
+                    RenderOverlaysInScene(dev, (int)desc.Width, (int)desc.Height, drawDragon, drawFruit);
+                }
+            }
+            if (curRt) curRt->Release();
+            bb->Release();
+        }
+    }
+
+    HRESULT hr = g_origEndScene(dev);
+
+    // 场景外每 250ms 轮询城镇状态并同步活动栏图标，避免在 BeginScene..EndScene 内触发表格/贴图创建
     DWORD now = GetTickCount();
     if (g_lastTickMs == 0 || now - g_lastTickMs >= 250) {
         g_lastTickMs = now;
@@ -226,27 +278,7 @@ HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
         DragonUiTick(inTown);
     }
 
-    // 零开销快路径：当面板关闭且无龙袍按钮可显示时，直接放行原生 EndScene
-    bool drawFruit  = g_cachedInTown && FruitUiIsPanelOpen();
-    bool drawDragon = g_cachedInTown && DragonUiShouldRender();
-    if (!drawFruit && !drawDragon) {
-        return g_origEndScene(dev);
-    }
-
-    IDirect3DSurface9* bb = nullptr;
-    IDirect3DSurface9* curRt = nullptr;
-    if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
-        if (SUCCEEDED(dev->GetRenderTarget(0, &curRt)) && curRt == bb) {
-            D3DSURFACE_DESC desc{};
-            if (SUCCEEDED(bb->GetDesc(&desc)) && desc.Width >= 320 && desc.Height >= 240) {
-                RenderOverlaysInScene(dev, (int)desc.Width, (int)desc.Height, drawDragon, drawFruit);
-            }
-        }
-        if (curRt) curRt->Release();
-        bb->Release();
-    }
-
-    return g_origEndScene(dev);
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE Hooked_Reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pPresentationParameters) {
