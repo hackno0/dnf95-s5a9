@@ -153,7 +153,8 @@ internal static class DragonRobePvfBuilder
         foreach (var (setId, apdId, aniPath, duration) in gbBuffs)
         {
             string apdRel = $"95jp_avatar_visual/unique_buff_{apdId}.apd";
-            putFile("appendage/" + apdRel, BuildUniqueBuffApd(aniPath, duration, pool), 1);
+            string relNoPrefix = aniPath.StartsWith("../../", StringComparison.Ordinal) ? aniPath[6..] : aniPath;
+            putFile("appendage/" + apdRel, BuildUniqueBuffApd([(relNoPrefix, 1)], duration, pool), 1);
             addedAppendages.Add((apdId, apdRel));
 
             string equRel = $"character/partset/95jp_visual/unique_buff_{setId}.equ";
@@ -246,10 +247,11 @@ internal static class DragonRobePvfBuilder
             }
         }
 
-        // 7. 同步应用 v4 城镇 HUD + 去紫烟 + 5 态原生 1~4 期特效 + 560 上衣投影克隆
+        // 7. 同步应用 v4 城镇 HUD + 去紫烟 + 5 态原生 1~4 期特效 + 560 上衣投影克隆 + 90 满级成长奖励
         var equMerged = new Dictionary<int, string>(equ95);
         foreach (var (id, rel) in addedEquipments) equMerged[id] = rel;
         var summary = ApplyDragonHudAndEffectsCore(p95, equMerged, pool, putFile, getPendingBytes, addedEquipments);
+        PatchStarterQuestAndCapsules(p95, p90, pool, putFile, getPendingBytes);
 
         actions.Add(new
         {
@@ -260,11 +262,13 @@ internal static class DragonRobePvfBuilder
             patchedBattlePieces,
             v4Effects = summary.AddedAdditionalEffects,
             v4PartSets = summary.AddedPartSets,
-            v4ProjectedCoats = summary.AddedCoatClones
+            v4ProjectedCoats = summary.AddedCoatClones,
+            fixedWhiteMono = summary.FixedWhiteMonochrome,
+            upgradedBattleApds = summary.UpgradedBattleApds
         });
     }
 
-    public static void PatchDragonHud(string srcPvfPath, string outPvfPath)
+    public static void PatchDragonHud(string srcPvfPath, string outPvfPath, string? pvf90Path = null)
     {
         if (Path.GetFullPath(srcPvfPath).Equals(Path.GetFullPath(outPvfPath), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("源 PVF 与目标输出 PVF 不能为同一文件");
@@ -275,6 +279,9 @@ internal static class DragonRobePvfBuilder
         Console.WriteLine($"[PatchDragonHud] Reading source PVF: {srcPvfPath}");
         byte[] srcBytes = File.ReadAllBytes(srcPvfPath);
         using var srcArchive = PvfArchive.Open(srcPvfPath, new PvfReadOptions { ChunkCacheBytes = 64 * 1024 * 1024, TextCacheBytes = 0 });
+        using var p90Archive = !string.IsNullOrWhiteSpace(pvf90Path) && File.Exists(pvf90Path)
+            ? PvfArchive.Open(pvf90Path, new PvfReadOptions { ChunkCacheBytes = 64 * 1024 * 1024, TextCacheBytes = 0 })
+            : null;
         var writer = new ProtectedPvfWriter(srcBytes);
         var pool = writer.CreateStringPoolBuilder();
 
@@ -311,13 +318,14 @@ internal static class DragonRobePvfBuilder
         var equLst = FusionAudit.ParseLst(srcArchive, "equipment/equipment.lst");
         var coatClones = new List<(int Id, string RelPath)>();
         var summary = ApplyDragonHudAndEffectsCore(srcArchive, equLst, pool, PutFile, GetPendingBytes, coatClones);
+        var qstStats = PatchStarterQuestAndCapsules(srcArchive, p90Archive, pool, PutFile, GetPendingBytes);
 
         // 幂等写入 equipment/equipment.lst（剔除任何历史 498600000..498601999 项后追加最新 560 项）
         byte[] updatedEquLst = BuildEquipmentLstWithClones(srcArchive, coatClones, pool);
         PutFile("equipment/equipment.lst", updatedEquLst, 1);
 
         Console.WriteLine($"[PatchDragonHud] Building output PVF ({replacements.Count} replaced, {appends.Count} appended)...");
-        Console.WriteLine($"  EVN1186={summary.PatchedEvn}, WarpCloud={summary.ReplacedWarpCloud}, StrippedType3={summary.StrippedType3Files}, AddedEffects={summary.AddedAdditionalEffects}, PartSets={summary.AddedPartSets}, CoatClones={summary.AddedCoatClones}");
+        Console.WriteLine($"  EVN1186={summary.PatchedEvn}, WarpCloud={summary.ReplacedWarpCloud}, StrippedType3={summary.StrippedType3Files}, AddedEffects={summary.AddedAdditionalEffects}, PartSets={summary.AddedPartSets}, CoatClones={summary.AddedCoatClones}, FixedWhiteMono={summary.FixedWhiteMonochrome}, UpgradedBattleApds={summary.UpgradedBattleApds}, Quest3145={qstStats.PatchedQuest}, Box10089766={qstStats.ImportedBox}, Capsule95={qstStats.PatchedCapsule}");
 
         byte[] result = writer.Build(replacements, appends, pool);
         string tmpOut = outPvfPath + ".tmp";
@@ -332,7 +340,9 @@ internal static class DragonRobePvfBuilder
         int StrippedType3Files,
         int AddedAdditionalEffects,
         int AddedPartSets,
-        int AddedCoatClones);
+        int AddedCoatClones,
+        int FixedWhiteMonochrome,
+        int UpgradedBattleApds);
 
     private static DragonHudSummary ApplyDragonHudAndEffectsCore(
         PvfArchive srcArchive,
@@ -455,7 +465,7 @@ internal static class DragonRobePvfBuilder
                 string key = norm + "|" + drawOver;
                 if (!callSeen.Add(key)) return;
                 int id = AllocAeId();
-                AppendAdditionalEffectType1(aeTokens, id, norm, -70, 0, drawOver, pool);
+                AppendAdditionalEffectType2Layer(aeTokens, id, norm, -70, 0, drawOver, pool);
                 stateEffIds[idx][0].Add(id);
             }
             AddCallLayer(cat.CompanionAnis[0], 0);
@@ -476,7 +486,7 @@ internal static class DragonRobePvfBuilder
             AppendAdditionalEffectType2(aeTokens, stayId, stayAni, moveAni, pool);
             stateEffIds[idx][1].Add(stayId);
 
-            // s = 2: SummonCancel (P1 跳过 CompanionAnis[3] LOOP 白色躯干，保留 CompanionAnis[5..7])
+            // s = 2: SummonCancel (使用 [type] 2 使角色移动时不断开召唤取消动画；P1 跳过 CompanionAnis[3] LOOP 白色躯干，保留 CompanionAnis[5..7])
             var cancelSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             void AddCancelLayer(string? ani, int drawOver)
             {
@@ -487,7 +497,7 @@ internal static class DragonRobePvfBuilder
                 string key = norm + "|" + drawOver;
                 if (!cancelSeen.Add(key)) return;
                 int id = AllocAeId();
-                AppendAdditionalEffectType1(aeTokens, id, norm, -70, 0, drawOver, pool);
+                AppendAdditionalEffectType2Layer(aeTokens, id, norm, -70, 0, drawOver, pool);
                 stateEffIds[idx][2].Add(id);
             }
             if (cat.Period >= 2)
@@ -574,7 +584,13 @@ internal static class DragonRobePvfBuilder
             }
         }
 
-        return new DragonHudSummary(true, true, strippedType3, addedEffects, addedPartSets, addedCoatClones);
+        // G. 修复 1~4 期龙袍/神兽 .ani 中导致纯白剪影的 MONOCHROME 255 255 255 为 LINEARDODGE
+        int fixedWhiteMono = FixWhiteMonochromeAnis(srcArchive, pool, putFile, getPendingBytes);
+
+        // H. 升级全 56 套副本技能触发特效 unique_buff_*.apd 为完整 1~4 期多层副本特效
+        int upgradedBattleApds = UpgradeAllUniqueBuffApds(srcArchive, pool, putFile, getPendingBytes);
+
+        return new DragonHudSummary(true, true, strippedType3, addedEffects, addedPartSets, addedCoatClones, fixedWhiteMono, upgradedBattleApds);
     }
 
     private static void MirrorAni(
@@ -655,6 +671,37 @@ internal static class DragonRobePvfBuilder
         tokens.Add((3, pool.GetOrAddScriptString("[/effect]")));
     }
 
+    private static void AppendAdditionalEffectType2Layer(
+        List<(byte Type, int Value)> tokens,
+        int index,
+        string aniPath,
+        int fixX,
+        int fixY,
+        int drawOver,
+        ProtectedPvfWriter.StringPoolBuilder pool)
+    {
+        string leftAni = drawOver == 0 ? aniPath : EmptyAniPath;
+        string rightAni = drawOver != 0 ? aniPath : EmptyAniPath;
+        tokens.Add((3, pool.GetOrAddScriptString("[effect]")));
+        tokens.Add((3, pool.GetOrAddScriptString("[index]")));
+        tokens.Add((0, index));
+        tokens.Add((3, pool.GetOrAddScriptString("[type]")));
+        tokens.Add((0, 2));
+        tokens.Add((3, pool.GetOrAddScriptString("[animation]")));
+        tokens.Add((6, pool.GetOrAddScriptString(leftAni)));
+        tokens.Add((6, pool.GetOrAddScriptString(rightAni)));
+        tokens.Add((6, pool.GetOrAddScriptString(leftAni)));
+        tokens.Add((6, pool.GetOrAddScriptString(rightAni)));
+        tokens.Add((3, pool.GetOrAddScriptString("[/animation]")));
+        tokens.Add((3, pool.GetOrAddScriptString("[fix position x]")));
+        tokens.Add((0, fixX));
+        tokens.Add((3, pool.GetOrAddScriptString("[fix position y]")));
+        tokens.Add((0, fixY));
+        tokens.Add((3, pool.GetOrAddScriptString("[draw over]")));
+        tokens.Add((0, drawOver));
+        tokens.Add((3, pool.GetOrAddScriptString("[/effect]")));
+    }
+
     private static void AppendAdditionalEffectType3(
         List<(byte Type, int Value)> tokens,
         int index,
@@ -678,7 +725,10 @@ internal static class DragonRobePvfBuilder
         tokens.Add((3, pool.GetOrAddScriptString("[/effect]")));
     }
 
-    private static byte[] BuildUniqueBuffApd(string aniPath, int duration, ProtectedPvfWriter.StringPoolBuilder pool)
+    private static byte[] BuildUniqueBuffApd(
+        IReadOnlyList<(string AniPath, int DrawOver)> layers,
+        int duration,
+        ProtectedPvfWriter.StringPoolBuilder pool)
     {
         var t = new List<(byte Type, int Value)>
         {
@@ -691,22 +741,272 @@ internal static class DragonRobePvfBuilder
             (3, pool.GetOrAddScriptString("[show buff icon]")),
             (0, 0),
             (3, pool.GetOrAddScriptString("[string data]")),
-            (6, pool.GetOrAddScriptString(aniPath)),
-            (3, pool.GetOrAddScriptString("[/string data]")),
-            (3, pool.GetOrAddScriptString("[int data]")),
-            (0, 100), (0, 0), (0, 0),
-            (3, pool.GetOrAddScriptString("[/int data]")),
-            (3, pool.GetOrAddScriptString("[float data]")),
-            (0, 0),
-            (3, pool.GetOrAddScriptString("[/float data]")),
-            (3, pool.GetOrAddScriptString("[max overlap]")),
-            (0, 1),
-            (3, pool.GetOrAddScriptString("[create limit count]")),
-            (0, 1),
-            (3, pool.GetOrAddScriptString("[renewal appendage]")),
-            (0, 1)
         };
+        foreach (var (aniPath, _) in layers)
+        {
+            string normalized = PvfArchive.NormalizePath(aniPath);
+            string prefixed = normalized.StartsWith("../../", StringComparison.Ordinal) ? normalized : "../../" + normalized;
+            t.Add((6, pool.GetOrAddScriptString(prefixed)));
+        }
+        t.Add((3, pool.GetOrAddScriptString("[/string data]")));
+        t.Add((3, pool.GetOrAddScriptString("[int data]")));
+        foreach (var (_, drawOver) in layers)
+        {
+            t.Add((0, drawOver != 0 ? 100 : -100));
+            t.Add((0, 0));
+            t.Add((0, 0));
+        }
+        t.Add((3, pool.GetOrAddScriptString("[/int data]")));
+        t.Add((3, pool.GetOrAddScriptString("[float data]")));
+        for (int i = 0; i < layers.Count; i++)
+            t.Add((0, 0));
+        t.Add((3, pool.GetOrAddScriptString("[/float data]")));
+        t.Add((3, pool.GetOrAddScriptString("[max overlap]")));
+        t.Add((0, 1));
+        t.Add((3, pool.GetOrAddScriptString("[create limit count]")));
+        t.Add((0, 1));
+        t.Add((3, pool.GetOrAddScriptString("[renewal appendage]")));
+        t.Add((0, 1));
         return FusionBuilder.SerializeTokensPublic(t);
+    }
+
+    private static int FixWhiteMonochromeAnis(
+        PvfArchive srcArchive,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        Action<string, byte[], int> putFile,
+        Func<string, byte[]?> getPendingBytes)
+    {
+        int linearDodgeStr = pool.GetOrAddScriptString("LINEARDODGE");
+        int updatedFiles = 0;
+        foreach (var f in srcArchive.Files)
+        {
+            if (!f.Path.EndsWith(".ani", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!f.Path.StartsWith("monster/goblin/cxx_", StringComparison.OrdinalIgnoreCase) &&
+                !f.Path.StartsWith("uniquebeast/", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            byte[] raw = getPendingBytes(f.Path) ?? srcArchive.ReadRaw(f.Path);
+            var toks = ReadTokensFromRaw(raw);
+            bool modified = false;
+            var outToks = new List<(byte Type, int Value)>(toks.Count);
+            for (int i = 0; i < toks.Count; i++)
+            {
+                if (i + 4 < toks.Count &&
+                    toks[i].Type == 3 &&
+                    string.Equals(ResolveFromPoolOrArchive(toks[i].Value, srcArchive, pool), "[GRAPHIC EFFECT]", StringComparison.OrdinalIgnoreCase) &&
+                    toks[i + 1].Type == 6 &&
+                    string.Equals(ResolveFromPoolOrArchive(toks[i + 1].Value, srcArchive, pool), "MONOCHROME", StringComparison.OrdinalIgnoreCase) &&
+                    toks[i + 2].Type == 0 && toks[i + 2].Value == 255 &&
+                    toks[i + 3].Type == 0 && toks[i + 3].Value == 255 &&
+                    toks[i + 4].Type == 0 && toks[i + 4].Value == 255)
+                {
+                    outToks.Add(toks[i]);
+                    outToks.Add((6, linearDodgeStr));
+                    i += 4;
+                    modified = true;
+                }
+                else
+                {
+                    outToks.Add(toks[i]);
+                }
+            }
+            if (modified)
+            {
+                putFile(f.Path, FusionBuilder.SerializeTokensPublic(outToks), f.DataType);
+                updatedFiles++;
+            }
+        }
+        return updatedFiles;
+    }
+
+    private static int UpgradeAllUniqueBuffApds(
+        PvfArchive srcArchive,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        Action<string, byte[], int> putFile,
+        Func<string, byte[]?> getPendingBytes)
+    {
+        var byKey = new Dictionary<string, List<DragonBattleEffectRange>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var eff in DragonRobeBattleBuffData.Effects)
+        {
+            if (!byKey.TryGetValue(eff.Key, out var list))
+            {
+                list = [];
+                byKey[eff.Key] = list;
+            }
+            list.Add(eff);
+        }
+
+        string[] periodSuffix = ["", "1st", "2nd", "3rd", "4th"];
+        int updated = 0;
+        var seenApdIds = new HashSet<int>();
+
+        foreach (var prof in Profiles)
+        {
+            string equPath = PvfArchive.NormalizePath($"equipment/character/partset/95jp_visual/unique_buff_{prof.UniqueBuffSetId}.equ");
+            byte[]? equRaw = getPendingBytes(equPath) ?? (srcArchive.Contains(equPath) ? srcArchive.ReadRaw(equPath) : null);
+            if (equRaw is null) continue;
+
+            var equToks = ReadTokensFromRaw(equRaw);
+            int apdId = -1;
+            int equDur = 1900;
+            for (int i = 0; i + 1 < equToks.Count; i++)
+            {
+                if (equToks[i].Type != 3 || equToks[i + 1].Type != 0) continue;
+                string tag = ResolveFromPoolOrArchive(equToks[i].Value, srcArchive, pool);
+                if (tag.Equals("[appendage]", StringComparison.OrdinalIgnoreCase) && apdId < 0)
+                    apdId = equToks[i + 1].Value;
+                else if (tag.Equals("[equipment duration]", StringComparison.OrdinalIgnoreCase))
+                    equDur = equToks[i + 1].Value;
+            }
+            if (apdId < 0 || !seenApdIds.Add(apdId)) continue;
+
+            string baseSlug = prof.Slug
+                .Replace("_period2", "", StringComparison.Ordinal)
+                .Replace("_period3", "", StringComparison.Ordinal)
+                .Replace("_period4", "", StringComparison.Ordinal);
+            string key = baseSlug + periodSuffix[prof.Period];
+            if (!byKey.TryGetValue(key, out var ranges))
+                throw new InvalidDataException($"缺少副本特效映射键: {key}");
+
+            var layers = new List<(string AniPath, int DrawOver)>();
+            foreach (var r in ranges)
+            {
+                for (int layerIdx = r.First; layerIdx <= r.Last; layerIdx++)
+                {
+                    string aniPath = PvfArchive.NormalizePath(r.FormatPath.Replace("%02d", layerIdx.ToString("D2")));
+                    if (!srcArchive.Contains(aniPath) && getPendingBytes(aniPath) is null)
+                        throw new FileNotFoundException($"PVF 缺少副本特效动画: {aniPath}");
+                    layers.Add((aniPath, r.DrawOver));
+                }
+            }
+
+            string apdPath = PvfArchive.NormalizePath($"appendage/95jp_avatar_visual/unique_buff_{apdId}.apd");
+            putFile(apdPath, BuildUniqueBuffApd(layers, equDur, pool), 1);
+            updated++;
+        }
+        return updated;
+    }
+
+    private sealed record StarterAndCapsuleStats(bool PatchedQuest, bool ImportedBox, bool PatchedCapsule);
+
+    private static StarterAndCapsuleStats PatchStarterQuestAndCapsules(
+        PvfArchive srcArchive,
+        PvfArchive? p90,
+        ProtectedPvfWriter.StringPoolBuilder pool,
+        Action<string, byte[], int> putFile,
+        Func<string, byte[]?> getPendingBytes)
+    {
+        bool patchedQuest = false;
+        const string qstPath = "n_quest/quest_renewal/epic_quest/elvengard/elvengard_epic_01.qst";
+        if (srcArchive.Contains(qstPath))
+        {
+            byte[] raw = getPendingBytes(qstPath) ?? srcArchive.ReadRaw(qstPath);
+            var toks = ReadTokensFromRaw(raw);
+            int startIdx = -1, endIdx = -1;
+            for (int i = 0; i < toks.Count; i++)
+            {
+                if (toks[i].Type != 3) continue;
+                string tag = ResolveFromPoolOrArchive(toks[i].Value, srcArchive, pool);
+                if (startIdx < 0 && tag.Equals("[reward int data]", StringComparison.OrdinalIgnoreCase))
+                    startIdx = i;
+                else if (startIdx >= 0 && tag.Equals("[/reward int data]", StringComparison.OrdinalIgnoreCase))
+                {
+                    endIdx = i;
+                    break;
+                }
+            }
+            if (startIdx >= 0 && endIdx > startIdx)
+            {
+                var updatedToks = new List<(byte Type, int Value)>(startIdx + 6 + (toks.Count - endIdx));
+                for (int i = 0; i <= startIdx; i++) updatedToks.Add(toks[i]);
+                updatedToks.Add((0, 10165055));
+                updatedToks.Add((0, 1));
+                updatedToks.Add((0, 10089766));
+                updatedToks.Add((0, 1));
+                for (int i = endIdx; i < toks.Count; i++) updatedToks.Add(toks[i]);
+                putFile(qstPath, FusionBuilder.SerializeTokensPublic(updatedToks), 1);
+                patchedQuest = true;
+            }
+        }
+
+        bool importedBox = false;
+        if (p90 is not null)
+        {
+            string? srcBoxPath = p90.Contains("stackable/10089766.stk")
+                ? "stackable/10089766.stk"
+                : (p90.Contains("stackable/10089001/10089766.stk") ? "stackable/10089001/10089766.stk" : null);
+            if (srcBoxPath is not null)
+            {
+                byte[] remapped = FusionAudit.RemapTokens(p90, srcBoxPath, pool);
+                putFile("stackable/10089001/10089766.stk", remapped, 1);
+                importedBox = true;
+            }
+        }
+
+        bool patchedCapsule = false;
+        const string capPath = "stackable/10303001/10303200.stk";
+        if (srcArchive.Contains(capPath))
+        {
+            byte[] raw = getPendingBytes(capPath) ?? srcArchive.ReadRaw(capPath);
+            var toks = ReadTokensFromRaw(raw);
+            var outToks = new List<(byte Type, int Value)>(toks.Count);
+            for (int i = 0; i < toks.Count; i++)
+            {
+                if (toks[i].Type == 3)
+                {
+                    string tag = ResolveFromPoolOrArchive(toks[i].Value, srcArchive, pool);
+                    if (tag.Equals("[maximum level]", StringComparison.OrdinalIgnoreCase) && i + 1 < toks.Count && toks[i + 1].Type == 0)
+                    {
+                        outToks.Add(toks[i]);
+                        outToks.Add((0, 94));
+                        i += 1;
+                        patchedCapsule = true;
+                        continue;
+                    }
+                    if (tag.Equals("[explain]", StringComparison.OrdinalIgnoreCase) && i + 1 < toks.Count && toks[i + 1].Type is 6 or 8)
+                    {
+                        string exp = ResolveFromPoolOrArchive(toks[i + 1].Value, srcArchive, pool);
+                        if (!exp.Contains("Lv.95", StringComparison.Ordinal))
+                            exp = exp.TrimEnd() + "\n\n    使用后可从Lv.1直接成长至Lv.95。";
+                        outToks.Add(toks[i]);
+                        outToks.Add((6, pool.GetOrAddScriptString(exp)));
+                        i += 1;
+                        continue;
+                    }
+                    if (tag.Equals("[increase status type]", StringComparison.OrdinalIgnoreCase) &&
+                        i + 1 < toks.Count && toks[i + 1].Type is 6 or 8 &&
+                        ResolveFromPoolOrArchive(toks[i + 1].Value, srcArchive, pool).Equals("[levelUpByTable]", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int closeIdx = -1;
+                        for (int j = i + 2; j < toks.Count; j++)
+                        {
+                            if (toks[j].Type == 3 &&
+                                ResolveFromPoolOrArchive(toks[j].Value, srcArchive, pool).Equals("[/increase status type]", StringComparison.OrdinalIgnoreCase))
+                            {
+                                closeIdx = j;
+                                break;
+                            }
+                        }
+                        if (closeIdx > i + 1)
+                        {
+                            outToks.Add(toks[i]);
+                            outToks.Add(toks[i + 1]);
+                            outToks.Add((0, 1));
+                            outToks.Add((0, 94));
+                            outToks.Add((0, 95));
+                            i = closeIdx - 1;
+                            patchedCapsule = true;
+                            continue;
+                        }
+                    }
+                }
+                outToks.Add(toks[i]);
+            }
+            if (patchedCapsule)
+                putFile(capPath, FusionBuilder.SerializeTokensPublic(outToks), 1);
+        }
+
+        return new StarterAndCapsuleStats(patchedQuest, importedBox, patchedCapsule);
     }
 
     private static byte[] BuildGunBladerUniqueBuffEqu(int[] skills, int apdId, int duration, ProtectedPvfWriter.StringPoolBuilder pool)

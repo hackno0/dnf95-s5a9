@@ -235,6 +235,9 @@ void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDra
     }
 }
 
+static int g_cachedBbW = 0;
+static int g_cachedBbH = 0;
+
 HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
     if (!g_uiStarted.exchange(true)) {
         FruitUiInit();
@@ -252,9 +255,15 @@ HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
         IDirect3DSurface9* curRt = nullptr;
         if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
             if (SUCCEEDED(dev->GetRenderTarget(0, &curRt)) && curRt == bb) {
-                D3DSURFACE_DESC desc{};
-                if (SUCCEEDED(bb->GetDesc(&desc)) && desc.Width >= 320 && desc.Height >= 240) {
-                    RenderOverlaysInScene(dev, (int)desc.Width, (int)desc.Height, drawDragon, drawFruit);
+                if (g_cachedBbW < 320 || g_cachedBbH < 240) {
+                    D3DSURFACE_DESC desc{};
+                    if (SUCCEEDED(bb->GetDesc(&desc))) {
+                        g_cachedBbW = (int)desc.Width;
+                        g_cachedBbH = (int)desc.Height;
+                    }
+                }
+                if (g_cachedBbW >= 320 && g_cachedBbH >= 240) {
+                    RenderOverlaysInScene(dev, g_cachedBbW, g_cachedBbH, drawDragon, drawFruit);
                 }
             }
             if (curRt) curRt->Release();
@@ -284,9 +293,17 @@ HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
 HRESULT STDMETHODCALLTYPE Hooked_Reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pPresentationParameters) {
     FruitUiOnLostDevice();
     DragonUiOnLostDevice();
+    g_cachedBbW = 0;
+    g_cachedBbH = 0;
     HRESULT hr = g_origReset(dev, pPresentationParameters);
-    if (SUCCEEDED(hr) && pPresentationParameters && pPresentationParameters->hDeviceWindow) {
-        EnsureWndProcHooked(pPresentationParameters->hDeviceWindow);
+    if (SUCCEEDED(hr) && pPresentationParameters) {
+        if (pPresentationParameters->BackBufferWidth >= 320 && pPresentationParameters->BackBufferHeight >= 240) {
+            g_cachedBbW = (int)pPresentationParameters->BackBufferWidth;
+            g_cachedBbH = (int)pPresentationParameters->BackBufferHeight;
+        }
+        if (pPresentationParameters->hDeviceWindow) {
+            EnsureWndProcHooked(pPresentationParameters->hDeviceWindow);
+        }
     }
     return hr;
 }
@@ -341,6 +358,13 @@ public:
         DWORD safeFlags = flags & ~D3DCREATE_PUREDEVICE;
         HRESULT hr = real_->CreateDevice(adapter, devType, hFocusWindow, safeFlags, pp, &realDev);
         if (SUCCEEDED(hr) && realDev && ppDev) {
+            if (pp && pp->BackBufferWidth >= 320 && pp->BackBufferHeight >= 240) {
+                g_cachedBbW = (int)pp->BackBufferWidth;
+                g_cachedBbH = (int)pp->BackBufferHeight;
+            } else {
+                g_cachedBbW = 0;
+                g_cachedBbH = 0;
+            }
             HWND targetHwnd = (pp && pp->hDeviceWindow) ? pp->hDeviceWindow : hFocusWindow;
             EnsureWndProcHooked(targetHwnd);
             InstallDeviceVtableHooks(realDev);

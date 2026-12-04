@@ -138,7 +138,7 @@ internal sealed partial class GameSession
                 string setTitle = profile?.DisplayName ?? "神器龙袍";
                 return new DragonRobeActionOutcome(true, $"已解除【{setTitle}】城镇神兽伴随。",
                     Selected, SelectionEpoch, Phase, true, true, false,
-                    EffectToken: nextToken, FollowUpDelayMs: 900, FollowUpKind: DragonRobeFollowUpKind.ClearPhase);
+                    EffectToken: nextToken, FollowUpDelayMs: 1000, FollowUpKind: DragonRobeFollowUpKind.ClearPhase);
             }
             if (profile is null)
             {
@@ -160,7 +160,7 @@ internal sealed partial class GameSession
             return new DragonRobeActionOutcome(true,
                 $"已召唤【{profile.DisplayName}（{profile.Period}期）】城镇神兽伴随。",
                 Selected, SelectionEpoch, Phase, true, true, wasRiding,
-                EffectToken: nextToken, FollowUpDelayMs: 950, FollowUpKind: DragonRobeFollowUpKind.SummonStay);
+                EffectToken: nextToken, FollowUpDelayMs: 1200, FollowUpKind: DragonRobeFollowUpKind.SummonStay);
         }
 
         if (action is "ride" or "mount" or "transform" or "骑乘" or "/骑乘")
@@ -186,7 +186,7 @@ internal sealed partial class GameSession
                 string setTitle = profile?.DisplayName ?? "神器龙袍";
                 return new DragonRobeActionOutcome(true, $"已解除【{setTitle}】城镇骑乘/变形形态。",
                     Selected, SelectionEpoch, Phase, true, true, true,
-                    EffectToken: nextToken, FollowUpDelayMs: 950, FollowUpKind: DragonRobeFollowUpKind.ClearPhase);
+                    EffectToken: nextToken, FollowUpDelayMs: 0, FollowUpKind: DragonRobeFollowUpKind.None);
             }
             if (profile is null)
             {
@@ -194,21 +194,22 @@ internal sealed partial class GameSession
                     character, SelectionEpoch, Phase, false, false, false);
             }
             pendingDisguise = null;
-            // t=0 保持 Disguise = null 先播放全职业 transition[0] 变身前摇特效，450ms 后切换神兽模型，1100ms 后清除过渡投影
+            // t=0 立即切换神兽骑乘/变身状态；由客户端原生 version.dll 挂钩派发全职业 transition[0] 特效（不取消、无紫烟）
             Selected = character with
             {
-                Disguise = null,
+                Disguise = new(Guid.NewGuid(), 2, profile.MonsterId, DragonRobeCatalog.DragonRideSourceItemId,
+                    checked(nowMs + 24L * 3600 * 1000)),
                 DragonRobe = visual with
                 {
                     SummonActive = false,
-                    TownEffectPhase = DragonRobeTownEffectPhase.TransformApply,
+                    TownEffectPhase = DragonRobeTownEffectPhase.None,
                     TownEffectToken = nextToken
                 }
             };
             return new DragonRobeActionOutcome(true,
                 $"已切换【{profile.DisplayName}（{profile.Period}期）】城镇骑乘/变身形态。",
                 Selected, SelectionEpoch, Phase, true, true, true,
-                EffectToken: nextToken, FollowUpDelayMs: 450, FollowUpKind: DragonRobeFollowUpKind.ApplyRideDisguise, SecondDelayMs: 1100);
+                EffectToken: nextToken, FollowUpDelayMs: 0, FollowUpKind: DragonRobeFollowUpKind.None);
         }
 
         if (action is "town_battle" or "battle" or "form" or "变身" or "/变身")

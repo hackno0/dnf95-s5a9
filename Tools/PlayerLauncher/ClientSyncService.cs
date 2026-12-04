@@ -111,6 +111,43 @@ public sealed class ClientSyncService
         dc.AppendLine("File=0");
         dc.AppendLine("Console=0");
         File.WriteAllText(dcIniPath, dc.ToString(), new UTF8Encoding(false));
+
+        // 3. 同步 DXVK 开关（默认关闭以使用原生 Direct3D9，避免多显卡/Win11 帧数骤降至 10~12 FPS）
+        try
+        {
+            if (Process.GetProcessesByName("ARAD").Length == 0)
+            {
+                string d3d9Path = Path.Combine(dir, "d3d9.dll");
+                string d3d9BakPath = Path.Combine(dir, "d3d9.dll.dxvk_bak");
+                string optD3d9 = Path.Combine(dir, ".95jp-launcher", "resources", "optional", "d3d9.dll");
+                string dxvkConfPath = Path.Combine(dir, "dxvk.conf");
+                string optDxvkConf = Path.Combine(dir, ".95jp-launcher", "resources", "optional", "dxvk.conf");
+                if (cfg.EnableDxvk)
+                {
+                    if (!File.Exists(d3d9Path))
+                    {
+                        if (File.Exists(optD3d9))
+                            File.Copy(optD3d9, d3d9Path, overwrite: true);
+                        else if (File.Exists(d3d9BakPath))
+                            File.Move(d3d9BakPath, d3d9Path);
+                    }
+                    if (File.Exists(optDxvkConf))
+                        File.Copy(optDxvkConf, dxvkConfPath, overwrite: true);
+                }
+                else
+                {
+                    if (File.Exists(d3d9Path))
+                    {
+                        if (File.Exists(d3d9BakPath)) File.Delete(d3d9BakPath);
+                        File.Move(d3d9Path, d3d9BakPath);
+                    }
+                    if (File.Exists(dxvkConfPath))
+                        File.Delete(dxvkConfPath);
+                }
+            }
+        }
+        catch { }
+
         return profileId;
     }
 
@@ -210,7 +247,7 @@ public sealed class ClientSyncService
         if (!string.IsNullOrEmpty(profileIdentity))
             psi.Environment["S5A9_DISPLAY_PROFILE_IDENTITY"] = profileIdentity;
         psi.Environment["S5A9_DISPLAY_WORLD_ENDPOINT"] = $"http://{gameIp}:{cfg.DisplayCompatPort}/client/displaycompat-world";
-        psi.Environment["S5A9_DXVK_ENABLED"] = "0";
+        psi.Environment["S5A9_DXVK_ENABLED"] = cfg.EnableDxvk ? "1" : "0";
         // 供游戏进程内 version.dll 原生《幸运水果机》自动同步账号与在线点券（零外部窗口）
         psi.Environment["S5A9_OPS_URL"] = cfg.ControlCenterUrl.TrimEnd('/');
         psi.Environment["S5A9_PLAYER_ACCOUNT"] = account;

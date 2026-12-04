@@ -271,6 +271,7 @@ public sealed class MainForm : Form
         enableMultiInstance = cfg.EnableMultiInstance,
         enableGameNative = cfg.EnableGameNative,
         enableAutoFire = cfg.EnableAutoFire,
+        enableDxvk = cfg.EnableDxvk,
         customBackgrounds = BuildCustomBgUrls()
     };
 
@@ -292,6 +293,9 @@ public sealed class MainForm : Form
 
     private void PushToast(string text, bool isError = false, string? status = null) =>
         PostToWeb(new { @event = "toast", data = new { text, isError, status } });
+
+    private void PushGameState(bool running) =>
+        PostToWeb(new { @event = "gameState", data = new { running } });
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -517,6 +521,16 @@ public sealed class MainForm : Form
         string profileId = ClientSyncService.ApplyClientSettings(cfg, currentGameIp, currentChannelPort);
         var proc = ClientSyncService.LaunchArad(cfg, currentGameIp, currentChannelPort, loggedAccount!, loggedCredential!, profileId, loggedPlayerToken);
         WatchGameProcessForPopOnExit(proc);
+        PushGameState(true);
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (!IsDisposed && WindowState != FormWindowState.Minimized)
+                    WindowState = FormWindowState.Minimized;
+            });
+        }
+        catch { }
 
         string msg = $"已启动游戏（账号 {loggedAccount}）· 游戏内嵌「水果机」图标位于疲劳值上方活动栏 · 龙袍 Alt+1/2/3 生效中";
         PushProgress(false, 100, msg);
@@ -554,7 +568,11 @@ public sealed class MainForm : Form
             proc.Exited += (_, _) =>
             {
                 try { proc.Dispose(); } catch { }
-                if (!cfg.PopOnGameExit || IsDisposed) return;
+                if (IsDisposed) return;
+                bool anyLeft = false;
+                try { anyLeft = Process.GetProcessesByName("ARAD").Length > 0; } catch { }
+                if (!anyLeft) PushGameState(false);
+                if (!cfg.PopOnGameExit) return;
                 BeginInvoke(() =>
                 {
                     if (WindowState == FormWindowState.Minimized)
@@ -658,6 +676,7 @@ public sealed class MainForm : Form
         cfg.EnableMultiInstance = GetBool(data, "enableMultiInstance", cfg.EnableMultiInstance);
         cfg.EnableGameNative = GetBool(data, "enableGameNative", cfg.EnableGameNative);
         cfg.EnableAutoFire = GetBool(data, "enableAutoFire", cfg.EnableAutoFire);
+        cfg.EnableDxvk = GetBool(data, "enableDxvk", cfg.EnableDxvk);
         cfg.Save();
         RefreshCustomBackgroundList();
         return new { ok = true, customBackgrounds = BuildCustomBgUrls() };

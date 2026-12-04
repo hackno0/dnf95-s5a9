@@ -1,4 +1,5 @@
 #include "arad_native.h"
+#include "dragon_ani_table.h"
 #include "fruit_ui.h"
 #include <cstdint>
 #include <cstring>
@@ -17,15 +18,64 @@ constexpr uintptr_t kVaEventBarSingleton      = 0x062D9CA0u;
 constexpr uintptr_t kVaEventBarInitFlag       = 0x062D9D8Cu;
 constexpr uint32_t  kFruitHudButtonId         = 1186u;
 
+// 安徒恩团队频道入口卡片（Channel 19, type 0x17）前置任务检查跳转补丁
+constexpr uintptr_t kVaAntonRaidFilter        = 0x01713566u;
+// 变身外形加载 & 紫烟特效派发（抑制龙袍变身/解除紫烟并直接挂接全职业原生 transition .ani）
+constexpr uintptr_t kVaLoadDisguiseFormA      = 0x02A94A00u;
+constexpr uintptr_t kVaLoadDisguiseFormB      = 0x02A94D30u;
+constexpr uintptr_t kVaSpawnDisguiseSmoke     = 0x02A9A030u;
+constexpr uintptr_t kVaLoadAni                = 0x01948ED0u;
+constexpr uintptr_t kVaCopySharedAni          = 0x02601130u;
+constexpr uintptr_t kVaSharedAniDtor          = 0x03A1ADC0u;
+constexpr uintptr_t kVaResetAni               = 0x03A70430u;
+
+struct SharedAni {
+    void* raw;
+    void* ctrl;
+};
+
 using FnGetGameStateManager = void* (__cdecl*)();
 using FnGetCurrentScene     = int (__attribute__((thiscall)) *)(void* mgr);
 using FnFindButton          = void* (__attribute__((thiscall)) *)(void* bar, uint32_t id);
 using FnSetButton           = void (__attribute__((thiscall)) *)(void* bar, uint32_t show, uint32_t id);
+using FnLoadDisguiseForm    = void* (__attribute__((thiscall)) *)(void* renderObj, void* out, int type, int id);
+using FnSpawnDisguiseSmoke  = void (__attribute__((thiscall)) *)(void* renderObj);
+using FnLoadAni             = SharedAni* (__cdecl *)(SharedAni* out, const wchar_t* path, int unk1, int unk2);
+using FnResetAni            = void (__attribute__((thiscall)) *)(void* aniRaw, int resetFlag);
+using FnCopySharedAni       = SharedAni* (__attribute__((thiscall)) *)(SharedAni* dst, const SharedAni* src);
+using FnSharedAniDtor       = void (__attribute__((thiscall)) *)(SharedAni* p);
+using FnAddParticle         = void (__attribute__((thiscall)) *)(
+    void* renderObj, uint32_t kind, void* aniRaw, void* aniCtrl,
+    uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7,
+    uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11,
+    float scale, uint32_t a13);
+
+struct DragonRenderSlot {
+    void*    renderObj;
+    uint32_t pendingId;
+    DWORD    pendingTick;
+    uint32_t activeId;
+    DWORD    lastUsedTick;
+};
 
 std::atomic<bool> g_aradReady{false};
 std::atomic<bool> g_btnHookInstalled{false};
+std::atomic<bool> g_antonPatched{false};
+std::atomic<bool> g_dragonHooksInstalled{false};
 uintptr_t g_slide = 0;
 BYTE g_origBtnBytes[5]{};
+BYTE g_origAntonByte = 0x75;
+BYTE g_origLoadFormABytes[5]{};
+BYTE g_origLoadFormBBytes[5]{};
+BYTE g_origSmokeBytes[5]{};
+BYTE* g_trampPage = nullptr;
+FnLoadDisguiseForm g_origLoadFormA = nullptr;
+FnLoadDisguiseForm g_origLoadFormB = nullptr;
+FnSpawnDisguiseSmoke g_origSpawnDisguiseSmoke = nullptr;
+bool g_dragonCsReady = false;
+CRITICAL_SECTION g_dragonCs{};
+DragonRenderSlot g_dragonSlots[64]{};
+std::atomic<int> g_dragonLogCount{0};
 
 void LogNativeLine(const char* msg) {
     char path[MAX_PATH]{};
@@ -60,6 +110,194 @@ bool CheckBytes(uintptr_t addr, const BYTE* expected, size_t len) {
 
 void __cdecl HookedBtn1186Click() {
     FruitUiToggle();
+}
+
+DragonRenderSlot* FindOrAllocSlot(void* renderObj, bool createIfMissing) {
+    DWORD now = GetTickCount();
+    DragonRenderSlot* oldest = nullptr;
+    for (auto& s : g_dragonSlots) {
+        if (s.renderObj == renderObj) {
+            s.lastUsedTick = now;
+            return &s;
+        }
+        if (s.renderObj == nullptr && (!oldest || oldest->renderObj != nullptr)) {
+            oldest = &s;
+        } else if (oldest && oldest->renderObj != nullptr && (now - s.lastUsedTick) > (now - oldest->lastUsedTick)) {
+            oldest = &s;
+        }
+    }
+    if (!createIfMissing) return nullptr;
+    if (!oldest) oldest = &g_dragonSlots[0];
+    *oldest = DragonRenderSlot{ renderObj, 0, 0, 0, now };
+    return oldest;
+}
+
+void RecordPendingDisguise(void* renderObj, int type, int id) {
+    if (!g_dragonCsReady || !renderObj || type != 2) return;
+    const DragonTransitionEntry* entry = FindDragonTransition(static_cast<uint32_t>(id));
+    EnterCriticalSection(&g_dragonCs);
+    if (entry) {
+        if (DragonRenderSlot* slot = FindOrAllocSlot(renderObj, true)) {
+            slot->pendingId = static_cast<uint32_t>(id);
+            slot->pendingTick = GetTickCount();
+        }
+    } else if (DragonRenderSlot* slot = FindOrAllocSlot(renderObj, false)) {
+        slot->pendingId = 0;
+    }
+    LeaveCriticalSection(&g_dragonCs);
+}
+
+void* __attribute__((thiscall)) HookedLoadDisguiseFormA(void* renderObj, void* out, int type, int id) {
+    RecordPendingDisguise(renderObj, type, id);
+    return g_origLoadFormA(renderObj, out, type, id);
+}
+
+void* __attribute__((thiscall)) HookedLoadDisguiseFormB(void* renderObj, void* out, int type, int id) {
+    RecordPendingDisguise(renderObj, type, id);
+    return g_origLoadFormB(renderObj, out, type, id);
+}
+
+bool IsReadablePtr(const void* ptr, size_t len) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!ptr || !VirtualQuery(ptr, &mbi, sizeof(mbi))) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+    return reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize >= reinterpret_cast<uintptr_t>(ptr) + len;
+}
+
+void SpawnNativeDetachedAni(void* renderObj, const wchar_t* aniPathW) {
+    if (!renderObj || !aniPathW || !aniPathW[0]) return;
+    if (!IsReadablePtr(renderObj, sizeof(void*))) return;
+    void** vtable = *reinterpret_cast<void***>(renderObj);
+    if (!IsReadablePtr(vtable, 0x1A0u)) return;
+    void* fnRawAdd = vtable[0x19Cu / sizeof(void*)];
+    if (!fnRawAdd) return;
+
+    auto fnLoadAni       = reinterpret_cast<FnLoadAni>(kVaLoadAni + g_slide);
+    auto fnResetAni      = reinterpret_cast<FnResetAni>(kVaResetAni + g_slide);
+    auto fnCopySharedAni = reinterpret_cast<FnCopySharedAni>(kVaCopySharedAni + g_slide);
+    auto fnSharedAniDtor = reinterpret_cast<FnSharedAniDtor>(kVaSharedAniDtor + g_slide);
+    auto fnAddParticle   = reinterpret_cast<FnAddParticle>(fnRawAdd);
+
+    SharedAni loaded{ nullptr, nullptr };
+    fnLoadAni(&loaded, aniPathW, 0, 0);
+    if (loaded.raw != nullptr) {
+        fnResetAni(loaded.raw, 1);
+        SharedAni argCopy{ nullptr, nullptr };
+        fnCopySharedAni(&argCopy, &loaded);
+        fnAddParticle(renderObj, 0x2710u, argCopy.raw, argCopy.ctrl,
+                      0u, 0u, 0u, 0u, 1u, 0u, 0u, 1u, 1.0f, 0u);
+    }
+    if (g_dragonLogCount.load() < 12) {
+        g_dragonLogCount.fetch_add(1);
+        char buf[160];
+        snprintf(buf, sizeof(buf), "SpawnNativeDetachedAni renderObj=0x%p raw=0x%p ctrl=0x%p",
+                 renderObj, loaded.raw, loaded.ctrl);
+        LogNativeLine(buf);
+    }
+    if (loaded.ctrl != nullptr) {
+        fnSharedAniDtor(&loaded);
+    }
+}
+
+void __attribute__((thiscall)) HookedSpawnDisguiseSmoke(void* renderObj) {
+    if (!renderObj || !g_dragonCsReady || !IsReadablePtr(renderObj, 0x13ECu)) {
+        if (g_origSpawnDisguiseSmoke) g_origSpawnDisguiseSmoke(renderObj);
+        return;
+    }
+
+    uint32_t curType = *reinterpret_cast<const volatile uint32_t*>(reinterpret_cast<const BYTE*>(renderObj) + 0x13E4u);
+    uint32_t curId   = *reinterpret_cast<const volatile uint32_t*>(reinterpret_cast<const BYTE*>(renderObj) + 0x13E8u);
+    DWORD now = GetTickCount();
+
+    uint32_t applyId = 0;
+    uint32_t activeId = 0;
+    EnterCriticalSection(&g_dragonCs);
+    DragonRenderSlot* slot = FindOrAllocSlot(renderObj, false);
+    if (slot) {
+        if (slot->pendingId != 0 && (now - slot->pendingTick) < 2000u) {
+            applyId = slot->pendingId;
+            slot->pendingId = 0;
+            slot->activeId = applyId;
+        }
+        activeId = slot->activeId;
+    }
+    LeaveCriticalSection(&g_dragonCs);
+
+    if (applyId != 0) {
+        if (const DragonTransitionEntry* entry = FindDragonTransition(applyId)) {
+            SpawnNativeDetachedAni(renderObj, entry->applyAniW);
+            return;
+        }
+    }
+
+    if (curType == 0) {
+        const DragonTransitionEntry* cancelEntry = FindDragonTransition(curId);
+        if (!cancelEntry && activeId != 0) {
+            cancelEntry = FindDragonTransition(activeId);
+        }
+        if (cancelEntry) {
+            EnterCriticalSection(&g_dragonCs);
+            if (DragonRenderSlot* s = FindOrAllocSlot(renderObj, false)) {
+                s->activeId = 0;
+                s->pendingId = 0;
+            }
+            LeaveCriticalSection(&g_dragonCs);
+            SpawnNativeDetachedAni(renderObj, cancelEntry->cancelAniW);
+            return;
+        }
+    }
+
+    if (curType == 2 && FindDragonTransition(curId) != nullptr) {
+        EnterCriticalSection(&g_dragonCs);
+        if (DragonRenderSlot* s = FindOrAllocSlot(renderObj, true)) {
+            s->activeId = curId;
+        }
+        LeaveCriticalSection(&g_dragonCs);
+        return;
+    }
+
+    EnterCriticalSection(&g_dragonCs);
+    if (DragonRenderSlot* s = FindOrAllocSlot(renderObj, false)) {
+        s->activeId = 0;
+    }
+    LeaveCriticalSection(&g_dragonCs);
+
+    if (g_origSpawnDisguiseSmoke) {
+        g_origSpawnDisguiseSmoke(renderObj);
+    }
+}
+
+bool InstallDetour5(uintptr_t addr, void* detourFn, BYTE* origBytes, BYTE* trampSlot, void** outOrigFn) {
+    DWORD oldProt = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(addr), 5, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        return false;
+    }
+    memcpy(origBytes, reinterpret_cast<const void*>(addr), 5);
+    memcpy(trampSlot, origBytes, 5);
+    uintptr_t resumeAddr = addr + 5u;
+    int32_t trampRel = static_cast<int32_t>(resumeAddr - (reinterpret_cast<uintptr_t>(trampSlot) + 10u));
+    trampSlot[5] = 0xE9;
+    memcpy(&trampSlot[6], &trampRel, 4);
+
+    int32_t hookRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(detourFn) - (addr + 5u));
+    BYTE jmp[5] = { 0xE9, 0, 0, 0, 0 };
+    memcpy(&jmp[1], &hookRel, 4);
+    memcpy(reinterpret_cast<void*>(addr), jmp, 5);
+    VirtualProtect(reinterpret_cast<void*>(addr), 5, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(addr), 5);
+    FlushInstructionCache(GetCurrentProcess(), trampSlot, 10);
+    *outOrigFn = trampSlot;
+    return true;
+}
+
+void RestorePatchBytes(uintptr_t addr, const BYTE* origBytes, size_t len) {
+    DWORD oldProt = 0;
+    if (VirtualProtect(reinterpret_cast<void*>(addr), len, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        memcpy(reinterpret_cast<void*>(addr), origBytes, len);
+        VirtualProtect(reinterpret_cast<void*>(addr), len, oldProt, &oldProt);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(addr), len);
+    }
 }
 
 } // namespace
@@ -114,17 +352,84 @@ void AradNativeInit() {
     }
 
     g_aradReady.store(true);
+
+    // 1) 安徒恩团队频道入口（Channel 19）取消未做完前置任务的隐藏限制
+    static const BYTE kExpAntonFilter[7] = { 0x84, 0xDB, 0x75, 0x47, 0x83, 0xEC, 0x0C };
+    uintptr_t antonFilterAddr = kVaAntonRaidFilter + g_slide;
+    if (CheckBytes(antonFilterAddr, kExpAntonFilter, sizeof(kExpAntonFilter))) {
+        uintptr_t jnzAddr = antonFilterAddr + 2u;
+        DWORD oldProt2 = 0;
+        if (VirtualProtect(reinterpret_cast<void*>(jnzAddr), 1, PAGE_EXECUTE_READWRITE, &oldProt2)) {
+            g_origAntonByte = *reinterpret_cast<const BYTE*>(jnzAddr);
+            *reinterpret_cast<BYTE*>(jnzAddr) = 0xEB;
+            VirtualProtect(reinterpret_cast<void*>(jnzAddr), 1, oldProt2, &oldProt2);
+            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(jnzAddr), 1);
+            g_antonPatched.store(true);
+            LogNativeLine("Patched Anton Raid Channel 19 visibility jump at 0x01713568.");
+        } else {
+            LogNativeLine("VirtualProtect failed on 0x01713568 (Anton Raid).");
+        }
+    } else {
+        LogNativeLine("Anton Raid Channel 19 bytes mismatch; skipping patch.");
+    }
+
+    // 2) 龙袍变身/解除紫烟抑制 & 即时原生变身过渡特效（不打断移动）
+    static const BYTE kProPushEbpStd[6] = { 0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68 };
+    uintptr_t vaFormA = kVaLoadDisguiseFormA + g_slide;
+    uintptr_t vaFormB = kVaLoadDisguiseFormB + g_slide;
+    uintptr_t vaSmoke = kVaSpawnDisguiseSmoke + g_slide;
+    if (CheckBytes(vaFormA, kProPushEbpStd, sizeof(kProPushEbpStd)) &&
+        CheckBytes(vaFormB, kProPushEbpStd, sizeof(kProPushEbpStd)) &&
+        CheckBytes(vaSmoke, kProPushEbpStd, sizeof(kProPushEbpStd)) &&
+        CheckBytes(kVaLoadAni + g_slide, kProPushEbpStd, sizeof(kProPushEbpStd))) {
+        if (!g_dragonCsReady) {
+            InitializeCriticalSection(&g_dragonCs);
+            g_dragonCsReady = true;
+        }
+        g_trampPage = reinterpret_cast<BYTE*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (g_trampPage) {
+            bool okA = InstallDetour5(vaFormA, reinterpret_cast<void*>(&HookedLoadDisguiseFormA), g_origLoadFormABytes, g_trampPage + 0, reinterpret_cast<void**>(&g_origLoadFormA));
+            bool okB = InstallDetour5(vaFormB, reinterpret_cast<void*>(&HookedLoadDisguiseFormB), g_origLoadFormBBytes, g_trampPage + 16, reinterpret_cast<void**>(&g_origLoadFormB));
+            bool okS = InstallDetour5(vaSmoke, reinterpret_cast<void*>(&HookedSpawnDisguiseSmoke), g_origSmokeBytes, g_trampPage + 32, reinterpret_cast<void**>(&g_origSpawnDisguiseSmoke));
+            if (okA && okB && okS) {
+                g_dragonHooksInstalled.store(true);
+                LogNativeLine("Installed native Dragon Robe transition hooks (0x02A94A00, 0x02A94D30, 0x02A9A030).");
+            } else {
+                if (okA) RestorePatchBytes(vaFormA, g_origLoadFormABytes, 5);
+                if (okB) RestorePatchBytes(vaFormB, g_origLoadFormBBytes, 5);
+                if (okS) RestorePatchBytes(vaSmoke, g_origSmokeBytes, 5);
+                VirtualFree(g_trampPage, 0, MEM_RELEASE);
+                g_trampPage = nullptr;
+                LogNativeLine("Failed installing one or more Dragon Robe hooks; rolled back.");
+            }
+        }
+    } else {
+        LogNativeLine("Prologue mismatch on Dragon Robe transition targets; purple smoke hook skipped.");
+    }
 }
 
 void AradNativeShutdown() {
+    if (g_dragonHooksInstalled.exchange(false)) {
+        RestorePatchBytes(kVaLoadDisguiseFormA + g_slide, g_origLoadFormABytes, 5);
+        RestorePatchBytes(kVaLoadDisguiseFormB + g_slide, g_origLoadFormBBytes, 5);
+        RestorePatchBytes(kVaSpawnDisguiseSmoke + g_slide, g_origSmokeBytes, 5);
+        g_origLoadFormA = nullptr;
+        g_origLoadFormB = nullptr;
+        g_origSpawnDisguiseSmoke = nullptr;
+    }
+    if (g_trampPage) {
+        VirtualFree(g_trampPage, 0, MEM_RELEASE);
+        g_trampPage = nullptr;
+    }
+    if (g_dragonCsReady) {
+        DeleteCriticalSection(&g_dragonCs);
+        g_dragonCsReady = false;
+    }
+    if (g_antonPatched.exchange(false)) {
+        RestorePatchBytes(kVaAntonRaidFilter + g_slide + 2u, &g_origAntonByte, 1);
+    }
     if (g_btnHookInstalled.exchange(false)) {
-        uintptr_t patchAddr = kVaBtn1186ClickHandler + g_slide;
-        DWORD oldProt = 0;
-        if (VirtualProtect(reinterpret_cast<void*>(patchAddr), 5, PAGE_EXECUTE_READWRITE, &oldProt)) {
-            memcpy(reinterpret_cast<void*>(patchAddr), g_origBtnBytes, 5);
-            VirtualProtect(reinterpret_cast<void*>(patchAddr), 5, oldProt, &oldProt);
-            FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(patchAddr), 5);
-        }
+        RestorePatchBytes(kVaBtn1186ClickHandler + g_slide, g_origBtnBytes, 5);
     }
     g_aradReady.store(false);
 }

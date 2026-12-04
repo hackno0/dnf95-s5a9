@@ -30,6 +30,7 @@ public sealed class LauncherConfig
     public bool EnableMultiInstance { get; set; } = true;
     public bool EnableGameNative { get; set; } = true;
     public bool EnableAutoFire { get; set; } = true;
+    public bool EnableDxvk { get; set; } = false;
     public int DisplayCompatPort { get; set; } = 23104;
 
     public static readonly JsonSerializerOptions Json = new()
@@ -126,6 +127,7 @@ public sealed class LauncherConfig
         EnableMultiInstance = true;
         EnableGameNative = true;
         EnableAutoFire = true;
+        EnableDxvk = false;
         DisplayCompatPort = 23104;
         Save();
     }

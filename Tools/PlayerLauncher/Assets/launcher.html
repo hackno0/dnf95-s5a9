@@ -37,6 +37,14 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  body.game-running *,
+  body.game-running *::before,
+  body.game-running *::after {
+    backdrop-filter: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
   /* Custom thin scrollbars */
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -1488,6 +1496,10 @@
                     <button class="switch on" id="swAutoFire" type="button"></button>
                   </div>
                 </div>
+                <div class="setting-row" style="margin-top:10px">
+                  <div><div class="setting-title" style="font-size:12.5px">DXVK 兼容加速（默认关闭）</div><div class="setting-desc">默认使用原生 Direct3D9；仅原生显卡兼容性异常时开启（可避免 Win11 多显卡 10~12 FPS）</div></div>
+                  <button class="switch" id="swDxvk" type="button"></button>
+                </div>
               </div>
             </div>
 
@@ -1592,6 +1604,10 @@
     } else if (msg.event === 'toast') {
       showToast(msg.data.text || '', !!msg.data.isError);
       if (msg.data.status) document.getElementById('statusMsg').textContent = msg.data.status;
+    } else if (msg.event === 'gameState') {
+      const running = !!(msg.data && msg.data.running);
+      state.gameRunning = running;
+      document.body.classList.toggle('game-running', running);
     }
   };
 
@@ -1675,6 +1691,7 @@
     setBg();
     if (state.bgList.length > 1) {
       state.bgTimer = setInterval(() => {
+        if (state.gameRunning || document.hidden) return;
         if (mode === 'random') {
           let next = Math.floor(Math.random() * state.bgList.length);
           if (next === state.bgIndex) next = (next + 1) % state.bgList.length;
@@ -2063,6 +2080,7 @@
     setSwitch('swMulti', cfg.enableMultiInstance);
     setSwitch('swGameNative', cfg.enableGameNative);
     setSwitch('swAutoFire', cfg.enableAutoFire);
+    setSwitch('swDxvk', !!cfg.enableDxvk);
     applyBackgroundList(cfg.customBackgrounds || [], cfg.backgroundPlayMode || 'sequential');
   }
 
@@ -2079,14 +2097,15 @@
       enableDisplayCompat: getSwitch('swDisplayCompat'),
       enableMultiInstance: getSwitch('swMulti'),
       enableGameNative: getSwitch('swGameNative'),
-      enableAutoFire: getSwitch('swAutoFire')
+      enableAutoFire: getSwitch('swAutoFire'),
+      enableDxvk: getSwitch('swDxvk')
     };
     const res = await rpc('saveSettings', payload);
     applyBackgroundList(res.customBackgrounds || [], payload.backgroundPlayMode);
     if (!silent) showToast('设置已保存');
   }
 
-  ['swPopExit', 'swDisplayCompat', 'swMulti', 'swGameNative', 'swAutoFire'].forEach(id => {
+  ['swPopExit', 'swDisplayCompat', 'swMulti', 'swGameNative', 'swAutoFire', 'swDxvk'].forEach(id => {
     document.getElementById(id).onclick = async (e) => {
       e.currentTarget.classList.toggle('on');
       await saveCurrentSettings(true);
