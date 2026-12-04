@@ -64,6 +64,8 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
     {
         var endpoint = PartyRequests.Endpoint(request.Body);
         context.Session.SetPartyEndpoint(endpoint);
+        // 记录本角色的TCP公网来源，供UDP中转按来源IP识别成员并拒绝其他主机向队端口注包。
+        if (context.Session.Selected is { } selected) context.PartyRelay?.Observe(selected.Id, context.Peer);
         log.Write("party_endpoint", new { Connection = context.Id, endpoint.Nat, endpoint.Port, endpoint.Mtu });
         parties.Publish(parties.EndpointChanged(context.Session));
         if (arena is not null && context.Session.CurrentPvpArena is not null)

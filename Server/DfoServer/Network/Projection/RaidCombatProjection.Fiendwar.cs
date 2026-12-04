@@ -62,13 +62,15 @@ internal static partial class RaidCombatProjection
                         context.FiendwarRemainingDisplay = (view.Instance, remaining);
                 });
         }
+        // 30/31入口读取同一成员表；仅展示图覆盖到世界，安全位置保持原事务语义。
+        var users = view.FiendwarPositions.SetItems(view.FiendwarWorldOccupants);
         // 差量在FIFO真正写帧时与已写展示比较；旧快照跳过不能吞掉后续必要删除。
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_USER_INFO, 1 + 16 * 13,
-            () => FiendwarPackets.Users(context.FiendwarUsers.Where(row => view.FiendwarPositions.GetValueOrDefault(row.Key, -1) != row.Value)
+            () => FiendwarPackets.Users(context.FiendwarUsers.Where(row => users.GetValueOrDefault(row.Key, -1) != row.Value)
                 .Select(row => new FiendwarUserRow(2, checked((byte)row.Value), row.Key, 0))
-                .Concat(view.FiendwarPositions.OrderBy(row => row.Key)
+                .Concat(users.OrderBy(row => row.Key)
                     .Select(row => new FiendwarUserRow(1, checked((byte)row.Value), row.Key, view.FiendwarRecoveryEnds.GetValueOrDefault(row.Key)))).ToArray()),
-            "fiendwar_users", Guard, allowShorter: true, written: () => context.FiendwarUsers = view.FiendwarPositions);
+            "fiendwar_users", Guard, allowShorter: true, written: () => context.FiendwarUsers = users);
         KeyValuePair<int, long>[] warnings = [];
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_WARNING, 1 + field.Areas.Count * 2,
             () =>

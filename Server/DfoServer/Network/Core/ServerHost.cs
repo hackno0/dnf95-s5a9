@@ -5,6 +5,7 @@ using System.Text.Json;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Management;
+using DfoServer.Network.Relay;
 
 namespace DfoServer.Network;
 
@@ -17,7 +18,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     Func<CancellationToken, Task>? runGuildHallWait = null, Func<CancellationToken, Task>? runWorld = null,
     IAsyncDisposable? gameplayTimers = null, int saveVersion = 0,
     Func<ushort, DfoServer.Game.Raids.LukeRaidDisconnectCandidate?>? lukeRejoinCandidate = null, Task? managementReady = null,
-    Func<bool>? rechargeWebAvailable = null)
+    Func<bool>? rechargeWebAvailable = null, PartyRelayService? partyRelay = null)
 {
     // 本地宿主诊断；没有对应网络路由，返回值不包含可变领域对象。
     internal bool HasLukeRejoinDiagnostics => lukeRejoinCandidate is not null;
@@ -69,6 +70,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     public async Task RunAsync(CancellationToken stop)
     {
         using var ownedRuntimeMemory = runtimeMemory;
+        using var ownedPartyRelay = partyRelay;
         await using var ownedGameplayTimers = gameplayTimers;
         using var ownedGuildInvitations = guildInvitations;
         using var ownedGuildEconomy = guildEconomy;
@@ -120,6 +122,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 Channel = channel.LocalEndpoint.ToString(), Game = primary.Listener.LocalEndpoint.ToString(), ChannelEntries = gameChannels.Endpoints,
                 AdvertisedGame = $"{options.AdvertisedAddress}:{options.GamePort}",
                 Native = native is null ? "disabled" : native.Listener.LocalEndpoint.ToString(),
+                Relay = partyRelay?.Describe ?? "disabled",
                 Gm = options.GmPort == 0 ? "disabled" : $"127.0.0.1:{options.GmPort}",
                 GmWeb = gmWebPort == 0 ? "disabled" : $"{options.ListenAddress}:{gmWebPort}",
                 RechargeWeb = rechargePort == 0 ? "disabled" : $"http://{options.ListenAddress}:{rechargePort}",
@@ -136,6 +139,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 ConfiguredRechargeWebPort = options.RechargeWebPort, options.PacketHttpPort, options.AdvertisedAddress, options.ListenAddress,
                 options.PvfPath, options.DataDirectory, Pid = Environment.ProcessId, ChannelEntries = gameChannels.Endpoints,
                 NativePort = native?.Port ?? 0,
+                PartyRelay = partyRelay?.Describe ?? "disabled",
                 HostRole = options.LauncherSession.Length > 0 ? "95jp-server-host" : "standalone-server",
                 options.LauncherSession, options.LogicalRoot, options.LogDirectory, options.ResourcesDirectory,
                 ProcessStartedUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("O"),

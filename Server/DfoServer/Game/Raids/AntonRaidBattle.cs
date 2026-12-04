@@ -19,6 +19,8 @@ internal sealed record AntonRaidBattleView(Guid Instance, long Revision, int Pha
     public ImmutableDictionary<int, FiendwarFacilityEncounter> FiendwarFacilities { get; init; } = ImmutableDictionary<int, FiendwarFacilityEncounter>.Empty;
     public ImmutableDictionary<int, FiendwarTimer> FiendwarDungeonTimers { get; init; } = ImmutableDictionary<int, FiendwarTimer>.Empty;
     public ImmutableDictionary<ushort, int> FiendwarPositions { get; init; } = ImmutableDictionary<ushort, int>.Empty;
+    // 普通漩涡黑/白世界的客户端成员展示占位；安全位置、Selected与SQL仍由原清图/返回事务提交。
+    public ImmutableDictionary<ushort, int> FiendwarWorldOccupants { get; init; } = ImmutableDictionary<ushort, int>.Empty;
     // 同一攻坚内个人真实失败次数和绝对Unix秒截止；断线不清除，快照重放不续期。
     public ImmutableDictionary<ushort, int> FiendwarFailureCounts { get; init; } = ImmutableDictionary<ushort, int>.Empty;
     public ImmutableDictionary<ushort, uint> FiendwarRecoveryEnds { get; init; } = ImmutableDictionary<ushort, uint>.Empty;

@@ -2,6 +2,19 @@
 
 本仓库基于上游 [ServerS5A9](https://gitgud.io/licocon/servers5a9)（`master` 分支提交 `cb12fd693fadf69c0127f746cf53d73ca3e7356d`，对应 95JP 2.2.7），遵循 `AGPL-3.0-only` 许可，保留全部原始版权、许可与第三方声明。
 
+## 2026-12-04（多人联机稳定性移植与基线自测修复）
+
+- **组队与决斗场 64 路 UDP 联机中继（`Network/Relay/`）**：
+  - 按 `S5A9001` 分层约束移植 `PartyRelayGroup` 与 `PartyRelayService`（默认开启，UDP 端口池 `23200–23263`，按队伍/决斗房间复用端口，成员全部离开即释放；同公网 IP 静默换源 60 秒自动重绑，非成员来源数据报直接丢弃）。
+  - 自动沿用 `--server-ip` 公网地址，新增 `--party-relay`、`--party-relay-base-port`、`--party-relay-pool`、`--party-relay-rebind-timeout` 与 `--public-address` 参数与端口冲突校验。
+  - 通过回调注入接通 `PartyService` / `PvpArenaService` 离队归还、`CharacterHandler` / `PlayerInteractionHandler` 来源学习、以及 `DungeonHandler.Party` / `PartyProjection` / `PvpArenaProjection` 的 `USER_UDP_IP_PORT` 重写，并移植通过 `PartyRelayTests`。
+- **超时空漩涡 `1525` 黑/白世界入场占位显示（`Game/Raids/` & `Network/Projection/`）**：
+  - 移植 `AntonRaidBattle.FiendwarWorldDisplay.cs`（`CaptureFiendwarWorldOccupants`）与 `FiendwarWorldOccupants` 状态字段，在 `FIEND_WAR_BOARD_USER_INFO`（`1525`）投影中准确反映 `30/31` 黑白世界占位，并同步移植 `FiendwarBattlefieldTests.WorldDisplay` 与 `FiendwarRecoveryTests.WorldDisplay`。
+- **修复基线 `--selftest-core` 遗留断言失败**：
+  - 清理 `Game/Events/ServerEventDefinition.cs` 中已退役活动 `PumpkinballAmplifierPolicy.EventId`（匹配 `ServerEventTests` 与 `ServerDefaultsUpgradeTests`）。
+  - 修正 `SelfTests/Inventory/AvatarPresetTests.cs:345` 误传 `bagC` 为不存在槽位导致的预置失败，对齐测试资产 `bagB`（UID `13`）。
+  - 修复 `Infrastructure/ServerRuntime.cs` 中缺失 `pc-room.json` 时的默认网吧身份判定（`false -> true`），与注释及 `BlackDiamondTests` 保持一致。
+
 ## 2026-12-01（阶段 1：基线可编译修复 + 开服安全与限流开关）
 
 ### 1. 上游 `cb12fd69` 同步基线修复

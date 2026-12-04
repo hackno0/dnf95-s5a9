@@ -342,7 +342,7 @@ internal static class AvatarPresetTests
                     [Part(0, 10, 1001), Part(1, 13, 1003)]))
             }
         };
-        var deletedPlan = InventoryDeleteService.Plan(deletedAvatar.Inventory, bagC.Position, bagC.Core.Value, 1);
+        var deletedPlan = InventoryDeleteService.Plan(deletedAvatar.Inventory, bagB.Position, bagB.Core.Value, 1);
         That(deletedPlan.Accepted && deletedPlan.Plan!.After.AvatarPresets.Find(0)!.Parts.Select(p => p.ItemUid).SequenceEqual([10L]),
             "删除或分解背包装扮时同步从预设橱窗剔除该引用，保留其余有效部位");
         var legacyBroken = Role(worn0, bagB) with

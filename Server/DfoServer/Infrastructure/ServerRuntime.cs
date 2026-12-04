@@ -10,6 +10,7 @@ using DfoServer.Development;
 using DfoServer.Game.Auth;
 using DfoServer.Network;
 using DfoServer.Network.Management;
+using DfoServer.Network.Relay;
 using DfoServer.Network.Handlers;
 using DfoServer.Network.Handlers.Inventory;
 using DfoServer.Game.ExpertJob;
@@ -41,7 +42,7 @@ internal static class ServerRuntime
     internal static bool PremiumPcRoomDefault(string dataDirectory)
     {
         string path = Path.Combine(dataDirectory, "pc-room.json");
-        if (!File.Exists(path)) return false;
+        if (!File.Exists(path)) return true;
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
@@ -139,6 +140,9 @@ internal static class ServerRuntime
             ElapsedMs = Math.Round(evolutionTimer.Elapsed.TotalMilliseconds, 3) });
         var channels = StartupStage.Run(log, "Channel definitions", () => LoadChannels(Path.Combine(options.ResourcesDirectory, "channel.txt")));
         var gameChannels = new GameChannelListeners(options, channels);
+        // UDP中转端口池在Runtime装配期绑定，先于任何连接建立；关闭或全部端口绑定失败时为null。
+        // 每个队伍/决斗房间在池内共用一个端口，队伍或房间结束时归还。
+        var partyRelay = PartyRelayService.Start(options, log);
         log.Write("startup", new { Stage = "Runtime assembly", State = "starting" });
         LogResourceSource(log, "Channel script", "channel.txt", options.ResourcesDirectory);
         LogResourceSource(log, "Cash shop promotions", "cash-shop-promotions.json", options.ResourcesDirectory);
@@ -176,7 +180,8 @@ internal static class ServerRuntime
         itemResources.Items.TryGet(Game.Pvp.PvpTotalTeamRename.CardId, out var totalRenameCard);
         var totalTeams = new Game.Pvp.PvpTotalTeamService(repository, arenaRules, totalRenameCard, clock);
         var arena = new Game.Pvp.PvpArenaService(gameCache, arenaRules, repository, ratings: pvpRatings,
-            totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests);
+            totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests,
+            relayReleased: partyRelay is null ? null : (room, actor) => partyRelay.Release(PartyRelayGroup.Arena(room), actor));
         // GM notice 的公告出口：与 GM 聊天帧注入共用在线连接目录，帧内编码由 ServerNoticePackets 负责。
         var noticeSender = new GmNoticeSender(online);
         var accounts = new AuthenticationService(
@@ -196,7 +201,8 @@ internal static class ServerRuntime
         var returningAntiEvil = new Game.Characters.CharacterAntiEvil(itemResources.Items, new(pvf),
             itemResources.RecoveryConsumables, clock, itemResources.Contracts, sets: new(pvf));
         var parties = new Game.Party.PartyService(repository, clock, gameCache, guideStore: repository,
-            inviteAntiEvil: returningAntiEvil.Compute);
+            inviteAntiEvil: returningAntiEvil.Compute,
+            relayReleased: partyRelay is null ? null : (partyId, actors) => partyRelay.Release(PartyRelayGroup.Party(partyId), actors));
         repository.ConfigureReturningAdventurers(returningCatalog, adventurerBenefits, returningAntiEvil.Compute, clock);
         var debugSettings = new GameDebugSettings(supportStore.Read(), supportStore.Write,
             fatigueStore.Read(), fatigueStore.Write,
@@ -1284,7 +1290,7 @@ internal static class ServerRuntime
             settlement?.PreparePartyContext(context);
         } : null;
         var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: prepareDungeon,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings,
-            collectBoxes: collectBoxProjection);
+            collectBoxes: collectBoxProjection, partyRelay: partyRelay);
         if (options.EnableHostedDungeonEligibility)
             game.AttachHostedDungeonEligibility(new HostedDungeonEligibilityCoordinator(
                 new HostedDungeonEligibilityOptions
@@ -1367,7 +1373,7 @@ internal static class ServerRuntime
             guildInvitations,guildEconomyProjection,guildTeleportService,guildNpcService,guildHallWait.RunAsync,
             runWorld: marriageScheduler.RunAsync, gameplayTimers: lukeTimers, saveVersion: SqliteMigrations.CurrentVersion,
             lukeRejoinCandidate: lukeRejoin is null ? null : lukeRejoin.DescribeCandidate, managementReady: webReady.Task,
-            rechargeWebAvailable: () => rechargeWebAvailable);
+            rechargeWebAvailable: () => rechargeWebAvailable, partyRelay: partyRelay);
 
         async Task RunManagement(PacketCapture? capture, CancellationToken stop)
         {

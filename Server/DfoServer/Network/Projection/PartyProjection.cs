@@ -2,6 +2,7 @@ using DfoServer.Game.Party;
 using DfoServer.Game.Session;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
+using DfoServer.Network.Relay;
 
 namespace DfoServer.Network.Projection;
 
@@ -104,8 +105,16 @@ internal static class PartyProjection
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                     PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime");
             }
-            byte[] Endpoints() => PartyPackets.Endpoints(party.Members.Where(m => m.Actor.Session.PartyEndpoint is not null)
-                .Select(m => new PartyEndpointRow(m.Actor.Character.Id, m.Actor.Session.PartyEndpoint!, m.Actor.Session.PeerAccount)).ToArray());
+            byte[] Endpoints()
+            {
+                var rows = party.Members.Where(m => m.Actor.Session.PartyEndpoint is not null)
+                    .Select(m => new PartyEndpointRow(m.Actor.Character.Id, m.Actor.Session.PartyEndpoint!, m.Actor.Session.PeerAccount)).ToArray();
+                // 单人队伍不占用中转端口；两人及以上统一替换为服务器地址与该队共用端口，
+                // Inner/Nat/Mtu保持原值，所有成员看到的中转端点相同。
+                if (context.PartyRelay is { } relay && PartyRelayService.ShouldRelay(party.Members.Length))
+                    rows = relay.Rewrite(PartyRelayGroup.Party(party.Id), rows, context.LocalAddress);
+                return PartyPackets.Endpoints(rows);
+            }
             if (fullUpdate || notice.Kind == PartyNoticeKind.Endpoints)
             {
                 Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "party_endpoints");

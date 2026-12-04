@@ -159,6 +159,7 @@ internal sealed partial class AntonRaidBattle
             }
         return before with { Fiendwar = field, Symbols = field.Symbols, Dungeons = dungeons,
             FiendwarFacilities = facilities,
+            FiendwarWorldOccupants = CaptureFiendwarWorldOccupants(before.FiendwarPositions),
             FiendwarExpiredRuns = expired, FiendwarBridgeReturns = bridges,
             FiendwarDungeonTimers = field.Failed || field.Cleared ? encounterTimers.Clear() : encounterTimers,
             DungeonGenerations = generations, PhaseExpired = field.Failed,
@@ -540,6 +541,7 @@ internal sealed partial class AntonRaidBattle
                 foreach (var row in pending.Members)
                     if (fiendwarPending.GetValueOrDefault(row.Actor.Character) == pending) fiendwarPending.Remove(row.Actor.Character);
             }
+            candidate = candidate with { FiendwarWorldOccupants = CaptureFiendwarWorldOccupants(candidate.FiendwarPositions) };
             RecordGuildClearParty(facts.Select(row => row.Actor.Character));
             foreach (var row in facts)
             {

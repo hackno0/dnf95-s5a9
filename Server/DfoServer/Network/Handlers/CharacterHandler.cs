@@ -196,6 +196,8 @@ internal sealed partial class CharacterHandler(CharacterCatalog characters, Town
         if (refundedWarSeats > 0)
             log.Write("evildom_war_entry_refunded", new { Connection = context.Id, Character = context.Session.Selected!.Id, Seats = refundedWarSeats });
         var c = context.Session.Selected!;
+        // SET_UDP_IP_PORT可先于选角到达；在角色身份确定后补记来源，并刷新上次连接留下的地址。
+        context.PartyRelay?.Observe(c.Id, context.Peer);
         var selectedEpoch = context.Session.SelectionEpoch;
         log.Write("selected", new { Connection = context.Id, Character = c.Id, c.Position, c.Return, c.Revision, ResumeTown = resumeTown, NativeSwitch = nativeSwitch,
             UserMode = context.Session.Mode.ToString(), UserState = context.Session.GetState().ToString() });

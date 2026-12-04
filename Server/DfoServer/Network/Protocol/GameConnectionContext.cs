@@ -119,6 +119,8 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal DfoServer.Network.Projection.PreyGuideWaitingRetry PreyGuideWaiting { get; } = new();
     public int Id => connection.Id;
     public IPAddress Peer => connection.Peer;
+    public IPAddress? LocalAddress => connection.LocalAddress;
+    public DfoServer.Network.Relay.PartyRelayService? PartyRelay { get; init; }
     public CancellationToken Stop => connection.Stop;
     public AccountOwners.Lease Owner { get; } = owner;
     public GameSession Session { get; } = session;

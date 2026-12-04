@@ -23,6 +23,7 @@ internal sealed partial class PvpArenaService
     readonly PvpTotalRatingSettlement? totalRatings;
     readonly DfoServer.GameWorld.Characters.SkillLearningCatalog? totalSkills;
     readonly DfoServer.GameWorld.Quests.QuestCatalog? quests;
+    readonly Action<ushort, ushort>? relayReleased;
     ushort nextId;
     public event Action? Changed;
     public void PresenceChanged() => Changed?.Invoke();
@@ -30,7 +31,7 @@ internal sealed partial class PvpArenaService
     public PvpArenaService(GameCache memory, PvpArenaCatalog catalog, IPvpArenaResultStore results, int matchingCapacity = 4096,
         PvpRatingSettlement? ratings = null, PvpTotalTeamService? totalTeams = null,
         PvpTotalRatingSettlement? totalRatings = null, DfoServer.GameWorld.Characters.SkillLearningCatalog? totalSkills = null,
-        DfoServer.GameWorld.Quests.QuestCatalog? quests = null)
+        DfoServer.GameWorld.Quests.QuestCatalog? quests = null, Action<ushort, ushort>? relayReleased = null)
     {
         if (matchingCapacity is < 1 or > 65534) throw new ArgumentOutOfRangeException(nameof(matchingCapacity));
         this.catalog = catalog;
@@ -40,6 +41,7 @@ internal sealed partial class PvpArenaService
         this.totalRatings = totalRatings;
         this.totalSkills = totalSkills;
         this.quests = quests;
+        this.relayReleased = relayReleased;
         this.matchingCapacity = matchingCapacity;
         rooms = memory.CreateIndex<ushort, PvpArenaRoom>();
         members = memory.CreateIndex<GameSession, PvpArenaMembership>();
@@ -322,6 +324,8 @@ internal sealed partial class PvpArenaService
         if (!members.Remove(member.Actor.Session, member)) return [];
         member.Room.Leave(member.Token);
         if (member.Room.IsEmpty) rooms.Remove(member.Room.Id, member.Room);
+        // 离房即归还该成员；房间最后一人离开后房间号被回收，共用中转端口随整组释放。
+        relayReleased?.Invoke(member.Room.Id, member.Actor.Character.Id);
         var view = member.Room.View();
         var notices = Notices(member.Room, view).Select(notice => notice with
             { Kind = PvpArenaNoticeKind.State, Characters = [] }).ToArray();

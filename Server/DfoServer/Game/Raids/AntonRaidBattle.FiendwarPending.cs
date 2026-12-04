@@ -121,7 +121,16 @@ internal sealed partial class AntonRaidBattle
 
     void RefreshFiendwarOccupancyLocked()
     {
-        if (current.Fiendwar is not { } field || field.Cleared || field.Failed) return;
+        if (current.Fiendwar is not { } field) return;
+        if (field.Cleared || field.Failed)
+        {
+            // 终态不再变更战场Occupied；取消未安装pending仍须撤销客户端展示占位。
+            var occupants = CaptureFiendwarWorldOccupants(current.FiendwarPositions);
+            if (occupants.Count != current.FiendwarWorldOccupants.Count ||
+                occupants.Any(row => current.FiendwarWorldOccupants.GetValueOrDefault(row.Key, -1) != row.Value))
+                current = current with { FiendwarWorldOccupants = occupants, Revision = checked(current.Revision + 1) };
+            return;
+        }
         var occupied = FiendwarOccupiedAreas(current.FiendwarPositions);
         foreach (var area in field.Areas.Keys)
             if (field.Areas[area].Occupied != occupied.Contains(area))

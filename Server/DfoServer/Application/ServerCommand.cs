@@ -61,6 +61,11 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --session-ttl <秒>         认证元数据有效期，默认 300
           --promotion-page <Off|On>  自制累计赠礼页面协议，默认 Off；独立于活动购买开关
           --epic-road-2019 <Off|On>  星河裂缝活动入口和准入，默认 Off
+          --party-relay <Off|On>     组队UDP中转开关，默认 On
+          --party-relay-base-port <端口> 中转UDP端口池起点，默认 23200
+          --party-relay-pool <数量>  中转UDP端口池大小，默认 64（1–256）
+          --party-relay-rebind-timeout <秒> 同IP静默换源重绑超时，默认 60（0 关闭重绑）
+          --public-address <IPv4>    中转对外宣称IPv4（NAT公网映射可用），未指定沿用 server-ip
           --hosted-dungeon-eligibility <Off|On>  普通副本加载后只读资格探测，默认 Off；不切换战斗权威
           --hosted-dungeon-eligibility-host <文件>  可选独立宿主可执行文件；未配置时 On 仅进程内拒绝缺失 CombatProfile
           --hosted-eligibility-fake-host <scenario>  测试用假宿主：读 stdin JSON 写 stdout，不加载资源
@@ -127,7 +132,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         while (index < args.Length && args[index] is "--server-ip" or "--listen-ip" or
             "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
-            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--allow-free-recharge" or "--auto-register" or "--max-game-connections" or "--min-clear-ms" or "--fast-clear-action" or "--ops-callback-url" or "--pvf-path" or "--data-dir")
+            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--party-relay" or "--party-relay-base-port" or "--party-relay-pool" or "--party-relay-rebind-timeout" or "--public-address" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--allow-free-recharge" or "--auto-register" or "--max-game-connections" or "--min-clear-ms" or "--fast-clear-action" or "--ops-callback-url" or "--pvf-path" or "--data-dir")
         {
             string name = args[index++];
             if (index == args.Length || string.IsNullOrWhiteSpace(args[index]) || args[index].StartsWith("--", StringComparison.Ordinal))

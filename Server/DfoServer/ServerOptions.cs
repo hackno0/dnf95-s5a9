@@ -67,6 +67,14 @@ internal sealed record ServerOptions
     public bool EnablePromotionPage { get; init; }
     // 星河裂缝运行开关；默认关闭，开启后由 Runtime 显式装配活动目录、商店门禁和 10005 状态。
     public bool EpicRoad2019Enabled { get; init; }
+    // 组队UDP中转：每支队伍/每个决斗房间共用一个UDP端口，客户端只连服务器即可互相收发。
+    public bool PartyRelayEnabled { get; init; } = true;
+    public int PartyRelayBasePort { get; init; } = 23200;
+    public int PartyRelayPoolSize { get; init; } = 64;
+    // 同一公网IP下成员静默超过该秒数后，允许把该成员重绑到新的NAT来源；0 关闭重绑。
+    public int PartyRelayRebindTimeoutSeconds { get; init; } = 60;
+    // 中转对外宣称的服务器IPv4；未配置时沿用AdvertisedAddress，connection模式用每条连接的本地地址。
+    public string? PublicAddress { get; init; }
     // 普通副本加载后只读独立宿主资格探测；默认 Off，不改变入场、权威或结算。
     public bool EnableHostedDungeonEligibility { get; init; }
     public string? HostedDungeonEligibilityHost { get; init; }
@@ -148,6 +156,16 @@ internal sealed record ServerOptions
                         "On" => false,
                         _ => throw new InvalidDataException(name + " 必须为 Off 或 On")
                     } },
+                    "--party-relay" => value with { PartyRelayEnabled = argument switch
+                    {
+                        "Off" => false,
+                        "On" => true,
+                        _ => throw new InvalidDataException(name + " 必须为 Off 或 On")
+                    } },
+                    "--party-relay-base-port" => value with { PartyRelayBasePort = Number(argument, name) },
+                    "--party-relay-pool" => value with { PartyRelayPoolSize = Number(argument, name) },
+                    "--party-relay-rebind-timeout" => value with { PartyRelayRebindTimeoutSeconds = Number(argument, name) },
+                    "--public-address" => value with { PublicAddress = PublicAddressValue(argument, name) },
                     "--hosted-dungeon-eligibility" => value with { EnableHostedDungeonEligibility = argument switch
                     {
                         "Off" => false,
@@ -185,6 +203,30 @@ internal sealed record ServerOptions
             new[] {value.ChannelPort,value.GamePort,value.NativePort,value.GmPort,value.PacketHttpPort}.Contains(value.RechargeWebPort) ||
             value.ChannelEntryPortBase != 0 && value.ChannelEntryPortBase == value.RechargeWebPort)
             throw new InvalidDataException("Invalid recharge web port configuration");
+        // 组队UDP中转端口池必须落在合法端口范围；关闭时仍校验，避免切换开关后静默使用坏配置。
+        if (value.PartyRelayPoolSize is < 1 or > 256 ||
+            value.PartyRelayBasePort is < 1 or > 65535 ||
+            value.PartyRelayBasePort + value.PartyRelayPoolSize - 1 > 65535)
+            throw new InvalidDataException("Invalid party relay port configuration");
+        if (value.PartyRelayRebindTimeoutSeconds is < 0 or > 86_400)
+            throw new InvalidDataException("--party-relay-rebind-timeout 必须在 0..86400 之间（0 关闭重绑）");
+        // 中继段不能与任何固定监听端口重叠，否则中继先绑定成功后对应监听才失败，启动崩在监听阶段。
+        int relayLastPort = value.PartyRelayBasePort + value.PartyRelayPoolSize - 1;
+        var relayConflicts = new (string Name, int Port)[]
+            {
+                ("ChannelPort", value.ChannelPort), ("GamePort", value.GamePort), ("GmPort", value.GmPort),
+                ("GmWebPort", value.GmWebPort), ("RechargeWebPort", value.RechargeWebPort), ("NativePort", value.NativePort),
+                ("PacketHttpPort", value.PacketHttpPort), ("ChannelEntryPortBase", value.ChannelEntryPortBase)
+            }
+            .Where(row => row.Port > 0 && row.Port >= value.PartyRelayBasePort && row.Port <= relayLastPort)
+            .GroupBy(row => row.Port)
+            .OrderBy(group => group.Key)
+            .Select(group => $"{string.Join("/", group.Select(row => row.Name).Distinct())}={group.Key}")
+            .ToArray();
+        if (relayConflicts.Length != 0)
+            throw new InvalidDataException(
+                $"组队UDP中转端口区间 [{value.PartyRelayBasePort}, {relayLastPort}] 与已用端口 " +
+                $"{string.Join("、", relayConflicts)} 冲突；请调整 --party-relay-base-port/--party-relay-pool 或对应监听端口。");
         // 种子逐条写库并在启动时构造条目快照，必须有上限；0 表示不种子。
         if (value.AuctionSeedCount > 10_000)
             throw new InvalidDataException("--auction-seed 必须在 0..10000 之间");
@@ -238,6 +280,15 @@ internal sealed record ServerOptions
     static T Mode<T>(string argument, string name) where T : struct, Enum =>
         Enum.GetNames<T>().Contains(argument, StringComparer.Ordinal) && Enum.TryParse<T>(argument, out var result)
             ? result : throw new InvalidDataException(name + " 模式无效");
+
+    static string PublicAddressValue(string argument, string name)
+    {
+        if (!IPAddress.TryParse(argument, out var parsed) || parsed.AddressFamily != AddressFamily.InterNetwork ||
+            parsed.Equals(IPAddress.Any) || parsed.Equals(IPAddress.Broadcast) ||
+            parsed.GetAddressBytes()[0] is >= 224)
+            throw new InvalidDataException(name + " 必须为单播 IPv4");
+        return parsed.ToString();
+    }
 
     static string ResolveServerIp(string argument)
     {

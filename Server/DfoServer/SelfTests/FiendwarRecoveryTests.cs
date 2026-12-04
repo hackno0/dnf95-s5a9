@@ -20,6 +20,7 @@ internal static partial class FiendwarRecoveryTests
 {
     internal static async Task RunAsync(ServerOptions options, string root, TcpTestResources resources)
     {
+        RunWorldDisplay(Path.Combine(root, "fiendwar-world-display"), resources);
         RunRepository(Path.Combine(root, "fiendwar-recovery-sql"), resources);
         RunDepartureFailure(Path.Combine(root, "fiendwar-departure-failure"), resources);
         await RunProcessAsync(options, Path.Combine(root, "fiendwar-recovery-process"), resources);

@@ -399,7 +399,7 @@ internal sealed partial class AntonRaidBattle
         if (Kind == RaidKind.Fiendwar)
             current = current with { FiendwarPositions = before.FiendwarPositions, Fiendwar = before.Fiendwar,
                 FiendwarExpiredRuns = before.FiendwarExpiredRuns, FiendwarBridgeReturns = before.FiendwarBridgeReturns,
-                FiendwarDungeonTimers = before.FiendwarDungeonTimers,
+                FiendwarDungeonTimers = before.FiendwarDungeonTimers, FiendwarWorldOccupants = before.FiendwarWorldOccupants,
                 FiendwarFailureCounts = before.FiendwarFailureCounts, FiendwarRecoveryEnds = before.FiendwarRecoveryEnds };
         pendingTransition = null;
         // 终局桥返回可能晚于电影时钟到期：时钟回调会先被 pendingTransition 门禁挡住，
@@ -467,6 +467,9 @@ internal sealed partial class AntonRaidBattle
                     current = current with { PreyExpelledRuns = current.PreyExpelledRuns.Remove(run.Id), Revision = current.Revision + 1 };
             }
         }
+        // 包括部分退出和终局返回；RefreshFiendwarOccupancyLocked的终态早退不能留下旧展示成员。
+        if (Kind == RaidKind.Fiendwar && !ReferenceEquals(before, current))
+            current = current with { FiendwarWorldOccupants = CaptureFiendwarWorldOccupants(current.FiendwarPositions) };
         var transition = CommitPendingTransition();
         return transition is not null || !ReferenceEquals(before, current) ? new(before, current) : null;
     }

@@ -60,13 +60,16 @@ internal sealed partial class PartyService
     ushort nextId;
     long revision;
     readonly HashSet<ushort> reservedRaidSquads = [];
+    readonly Action<ushort, IReadOnlyList<ushort>>? relayReleased;
     public PartyService(ISocialStore social, TimeProvider? clock = null, GameCache? memory = null,
-        IEvildomWarGuideStore? guideStore = null, Func<Character, int>? inviteAntiEvil = null)
+        IEvildomWarGuideStore? guideStore = null, Func<Character, int>? inviteAntiEvil = null,
+        Action<ushort, IReadOnlyList<ushort>>? relayReleased = null)
     {
         this.social = social;
         timer = clock ?? TimeProvider.System;
         this.guideStore = guideStore;
         this.inviteAntiEvil = inviteAntiEvil;
+        this.relayReleased = relayReleased;
         var cache = memory ?? new GameCache();
         parties = cache.CreateIndex<ushort, PartySnapshot>();
         invitations = cache.CreateIndex<ushort, Invitation>();
@@ -450,6 +453,13 @@ internal sealed partial class PartyService
                 Revision = ++revision };
             parties.Set(party.Id, party);
             notices.AddRange(remaining.Select(m => Updated(party, m)));
+        }
+        if (relayReleased is not null)
+        {
+            var released = remaining.Length <= 1
+                ? removed.Concat(remaining).Select(member => member.Actor.Character.Id).ToArray()
+                : removed.Select(member => member.Actor.Character.Id).ToArray();
+            relayReleased.Invoke(party.Id, released);
         }
         return notices.ToArray();
     }
