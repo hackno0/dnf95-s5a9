@@ -355,8 +355,10 @@ void HandleRefreshState() {
     int st = 0; std::string body;
     if (HttpRequestJson(baseUrl, L"GET", "/api/public/server-info", "", "", st, body) && st == 200) {
         auto root = ParseJson(body);
+        bool fe = root.BoolVal("fruitMachineEnabled", true);
         std::lock_guard<std::mutex> lk(g_state->mtx);
-        g_state->featureEnabled = root.BoolVal("fruitMachineEnabled", true);
+        g_state->featureEnabled = fe;
+        g_state->featureEnabledAtom.store(fe, std::memory_order_relaxed);
     }
 
     if (acct.empty() || tok.empty()) {
@@ -404,7 +406,9 @@ void HandleRefreshState() {
     }
 
     if (const JVal* cfg = root.Get("config")) {
-        g_state->featureEnabled = cfg->BoolVal("enabled", true);
+        bool fe = cfg->BoolVal("enabled", true);
+        g_state->featureEnabled = fe;
+        g_state->featureEnabledAtom.store(fe, std::memory_order_relaxed);
         g_state->ceraPerPoint = std::max(1, cfg->Int("ceraPerPoint", 100));
         g_state->dailyLimit = cfg->Int("dailyLimit", 0);
         g_state->maxBetPerSymbol = std::max(1, cfg->Int("maxBetPerSymbol", 99));
@@ -571,6 +575,7 @@ void ApplyDragonStateJson(const JVal* stVal) {
         d.leftActiveLabel = std::move(lAct);
         d.rightIdleLabel = std::move(rIdle);
         d.rightActiveLabel = std::move(rAct);
+        g_state->dragonVisibleAtom.store(nEnabled && nInTown && nEligible, std::memory_order_relaxed);
     }
     if (changed && g_dragonDirty) g_dragonDirty->store(true);
 }
@@ -594,8 +599,10 @@ void HandlePollDragonState() {
         int stInfo = 0; std::string infoBody;
         if (HttpRequestJson(baseUrl, L"GET", "/api/public/server-info", "", "", stInfo, infoBody) && stInfo == 200) {
             auto infoRoot = ParseJson(infoBody);
+            bool fe = infoRoot.BoolVal("fruitMachineEnabled", true);
             std::lock_guard<std::mutex> lk(g_state->mtx);
-            g_state->featureEnabled = infoRoot.BoolVal("fruitMachineEnabled", true);
+            g_state->featureEnabled = fe;
+            g_state->featureEnabledAtom.store(fe, std::memory_order_relaxed);
         }
     }
 

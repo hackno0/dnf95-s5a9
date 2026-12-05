@@ -199,16 +199,13 @@ internal static class DragonRobeCatalog
         var phase = inDungeon
             ? DragonRobeTownEffectPhase.None
             : (character.DragonRobe?.TownEffectPhase ?? DragonRobeTownEffectPhase.None);
-        if (!wantBattle && phase == DragonRobeTownEffectPhase.None) return;
         if (!TryDetectWithIndex(character, out var profile, out int profileIndex)) return;
 
         int targetId;
         if (slot == 3 && !inDungeon && phase != DragonRobeTownEffectPhase.None)
             targetId = ResolveProjectedCoatId(profileIndex, wantBattle, phase);
-        else if (wantBattle)
-            targetId = profile.BattleIds[slot];
         else
-            return;
+            targetId = wantBattle ? profile.BattleIds[slot] : profile.NormalIds[slot];
 
         if (clearAvatarId > 0)
             visualClearAvatarId = targetId;

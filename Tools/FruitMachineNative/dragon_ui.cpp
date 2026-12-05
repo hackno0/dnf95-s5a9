@@ -42,6 +42,10 @@ struct DragonRuntime {
     bool ownGdi = false;
     Bitmap* canvas = nullptr;
     IDirect3DTexture9* tex = nullptr;
+    IDirect3DVertexBuffer9* vb = nullptr;
+    int vbBbW = 0;
+    int vbBbH = 0;
+    int vbBtnPx = 0;
     bool texUploaded = false;
 };
 
@@ -198,24 +202,42 @@ bool UploadDragonCanvas(IDirect3DDevice9* dev) {
     return ok;
 }
 
-void DrawSubQuad(IDirect3DDevice9* dev, IDirect3DTexture9* tex, const RECT& rc, int srcX, int srcY, int sz) {
-    float x0 = (float)rc.left - 0.5f;
-    float y0 = (float)rc.top - 0.5f;
-    float x1 = (float)rc.right - 0.5f;
-    float y1 = (float)rc.bottom - 0.5f;
-    float u0 = (float)srcX / (float)kTexW;
-    float v0 = (float)srcY / (float)kTexH;
-    float u1 = (float)(srcX + sz) / (float)kTexW;
-    float v1 = (float)(srcY + sz) / (float)kTexH;
-    ScreenVertex verts[4] = {
-        { x0, y0, 0.0f, 1.0f, 0xFFFFFFFF, u0, v0 },
-        { x1, y0, 0.0f, 1.0f, 0xFFFFFFFF, u1, v0 },
-        { x0, y1, 0.0f, 1.0f, 0xFFFFFFFF, u0, v1 },
-        { x1, y1, 0.0f, 1.0f, 0xFFFFFFFF, u1, v1 }
-    };
-    dev->SetTexture(0, tex);
-    dev->SetFVF(kVertexFvf);
-    dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, verts, sizeof(ScreenVertex));
+bool EnsureAndUploadDragonVb(IDirect3DDevice9* dev, int bbW, int bbH, int sz) {
+    if (!dev) return false;
+    if (!g_dr.vb) {
+        if (FAILED(dev->CreateVertexBuffer(sizeof(ScreenVertex) * 8,
+                                           D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+                                           kVertexFvf, D3DPOOL_DEFAULT, &g_dr.vb, nullptr))) {
+            return false;
+        }
+        g_dr.vbBbW = 0;
+    }
+    if (g_dr.vbBbW != bbW || g_dr.vbBbH != bbH || g_dr.vbBtnPx != sz) {
+        ScreenVertex* verts = nullptr;
+        if (FAILED(g_dr.vb->Lock(0, sizeof(ScreenVertex) * 8, reinterpret_cast<void**>(&verts), D3DLOCK_DISCARD)) || !verts)
+            return false;
+        auto fillQuad = [&](int idx, const RECT& rc, int srcX, int srcY) {
+            float x0 = (float)rc.left - 0.5f;
+            float y0 = (float)rc.top - 0.5f;
+            float x1 = (float)rc.right - 0.5f;
+            float y1 = (float)rc.bottom - 0.5f;
+            float u0 = (float)srcX / (float)kTexW;
+            float v0 = (float)srcY / (float)kTexH;
+            float u1 = (float)(srcX + sz) / (float)kTexW;
+            float v1 = (float)(srcY + sz) / (float)kTexH;
+            verts[idx + 0] = { x0, y0, 0.0f, 1.0f, 0xFFFFFFFF, u0, v0 };
+            verts[idx + 1] = { x1, y0, 0.0f, 1.0f, 0xFFFFFFFF, u1, v0 };
+            verts[idx + 2] = { x0, y1, 0.0f, 1.0f, 0xFFFFFFFF, u0, v1 };
+            verts[idx + 3] = { x1, y1, 0.0f, 1.0f, 0xFFFFFFFF, u1, v1 };
+        };
+        fillQuad(0, g_dr.rcLeft,  0,          0);
+        fillQuad(4, g_dr.rcRight, kCellPitch, 0);
+        g_dr.vb->Unlock();
+        g_dr.vbBbW = bbW;
+        g_dr.vbBbH = bbH;
+        g_dr.vbBtnPx = sz;
+    }
+    return true;
 }
 
 bool ClientToBb(HWND hwnd, LPARAM lParam, int& bx, int& by) {
@@ -274,6 +296,13 @@ void DragonUiOnLostDevice() {
         g_dr.tex->Release();
         g_dr.tex = nullptr;
     }
+    if (g_dr.vb) {
+        g_dr.vb->Release();
+        g_dr.vb = nullptr;
+    }
+    g_dr.vbBbW = 0;
+    g_dr.vbBbH = 0;
+    g_dr.vbBtnPx = 0;
     g_dr.texUploaded = false;
 }
 
@@ -298,31 +327,31 @@ void DragonUiTick(bool inTown) {
 bool DragonUiShouldRender() {
     if (!g_dr.inTown) return false;
     FruitSharedState* st = FruitUiGetSharedState();
-    if (!st) return false;
-    std::lock_guard<std::mutex> lk(st->mtx);
-    return st->dragon.enabled && st->dragon.eligible && st->dragon.inTown;
+    return st && st->dragonVisibleAtom.load(std::memory_order_relaxed);
 }
 
 void DragonUiRender(IDirect3DDevice9* device, int backbufW, int backbufH) {
     if (!device || !g_dr.inTown) return;
     FruitSharedState* st = FruitUiGetSharedState();
-    if (!st) return;
-
-    FruitSharedState::DragonState snap;
-    {
-        std::lock_guard<std::mutex> lk(st->mtx);
-        if (!st->dragon.enabled || !st->dragon.eligible || !st->dragon.inTown) return;
-        snap = st->dragon;
-    }
+    if (!st || !st->dragonVisibleAtom.load(std::memory_order_relaxed)) return;
 
     UpdateButtonRects(backbufW, backbufH);
     if (g_dr.dirty.exchange(false) || !g_dr.texUploaded) {
+        FruitSharedState::DragonState snap;
+        {
+            std::lock_guard<std::mutex> lk(st->mtx);
+            if (!st->dragon.enabled || !st->dragon.eligible || !st->dragon.inTown) return;
+            snap = st->dragon;
+        }
         RepaintDragonCanvas(snap);
         g_dr.texUploaded = UploadDragonCanvas(device);
     }
-    if (g_dr.tex) {
-        DrawSubQuad(device, g_dr.tex, g_dr.rcLeft,  0,          0, g_dr.btnPx);
-        DrawSubQuad(device, g_dr.tex, g_dr.rcRight, kCellPitch, 0, g_dr.btnPx);
+    if (g_dr.tex && EnsureAndUploadDragonVb(device, backbufW, backbufH, g_dr.btnPx)) {
+        device->SetTexture(0, g_dr.tex);
+        device->SetFVF(kVertexFvf);
+        device->SetStreamSource(0, g_dr.vb, 0, sizeof(ScreenVertex));
+        device->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+        device->DrawPrimitive(D3DPT_TRIANGLESTRIP, 4, 2);
     }
 }
 

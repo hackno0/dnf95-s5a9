@@ -12,33 +12,61 @@ namespace {
 
 using FnDirect3DCreate9 = IDirect3D9* (WINAPI*)(UINT);
 using FnReset           = HRESULT (STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
-using FnEndScene        = HRESULT (STDMETHODCALLTYPE*)(IDirect3DDevice9*);
+using FnPresent         = HRESULT (STDMETHODCALLTYPE*)(IDirect3DDevice9*, CONST RECT*, CONST RECT*, HWND, CONST RGNDATA*);
 
 FnDirect3DCreate9 g_origDirect3DCreate9 = nullptr;
 FnReset           g_origReset           = nullptr;
-FnEndScene        g_origEndScene        = nullptr;
+FnPresent         g_origPresent         = nullptr;
 void**            g_patchedVtable       = nullptr;
+
+IDirect3DStateBlock9* g_sbSaved   = nullptr;
+IDirect3DStateBlock9* g_sbOverlay = nullptr;
 
 HWND g_gameHwnd = nullptr;
 WNDPROC g_origWndProc = nullptr;
 std::atomic<bool> g_uiStarted{false};
 std::atomic<bool> g_nativeInited{false};
 std::atomic<bool> g_loggedFirstDraw{false};
+std::atomic<bool> g_disableD3DOverlay{false};
 
 bool g_cachedInTown = false;
 DWORD g_lastTickMs = 0;
+int g_cachedBbW = 0;
+int g_cachedBbH = 0;
 
-void LogNative(const char* msg) {
+// 轻量帧率遥测：每 2 秒汇总一次到 %TEMP%\dnf95_fps_diag.log（上限 180 行）
+LARGE_INTEGER g_qpcFreq{};
+LARGE_INTEGER g_fpsWindowStart{};
+int g_fpsFrames = 0;
+double g_presentAccumMs = 0.0;
+double g_overlayAccumUs = 0.0;
+int g_fpsLogLines = 0;
+
+void AppendLogFile(const char* fileName, const char* msg) {
     char path[MAX_PATH]{};
-    DWORD n = GetTempPathA(MAX_PATH - 40, path);
+    DWORD n = GetTempPathA(MAX_PATH - 48, path);
     if (n == 0) return;
-    strcat(path, "dnf95_fruit_native.log");
+    strcat(path, fileName);
     FILE* f = fopen(path, "a");
     if (!f) return;
     SYSTEMTIME st{};
     GetLocalTime(&st);
     fprintf(f, "[%02d:%02d:%02d.%03d] %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, msg);
     fclose(f);
+}
+
+void LogNative(const char* msg) {
+    AppendLogFile("dnf95_fruit_native.log", msg);
+}
+
+bool ReadDisableD3DOverlayIni() {
+    wchar_t iniPath[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, iniPath, MAX_PATH);
+    if (n == 0) return false;
+    wchar_t* slash = wcsrchr(iniPath, L'\\');
+    if (!slash) return false;
+    wcscpy(slash + 1, L"FruitMachine.ini");
+    return GetPrivateProfileIntW(L"Overlay", L"DisableD3DHook", 0, iniPath) != 0;
 }
 
 LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -66,180 +94,135 @@ void EnsureWndProcHooked(HWND hwnd) {
     LogNative(buf);
 }
 
-void RenderOverlaysInScene(IDirect3DDevice9* dev, int bbW, int bbH, bool drawDragon, bool drawFruit) {
-    // 保存本函数会修改的状态；注意 D3D9 DrawPrimitiveUP 会清空 StreamSource(0) 与 Indices，必须显式保存恢复
-    DWORD oldFvf = 0;
-    IDirect3DVertexShader9* oldVs = nullptr;
-    IDirect3DPixelShader9* oldPs = nullptr;
-    IDirect3DVertexDeclaration9* oldDecl = nullptr;
-    IDirect3DBaseTexture9* oldTex = nullptr;
-    IDirect3DVertexBuffer9* oldVb = nullptr;
-    UINT oldVbOffset = 0, oldVbStride = 0;
-    UINT oldVbFreq = 1;
-    IDirect3DIndexBuffer9* oldIb = nullptr;
+void ReleaseStateBlocks() {
+    if (g_sbSaved)   { g_sbSaved->Release();   g_sbSaved = nullptr; }
+    if (g_sbOverlay) { g_sbOverlay->Release(); g_sbOverlay = nullptr; }
+}
 
-    dev->GetFVF(&oldFvf);
-    dev->GetVertexShader(&oldVs);
-    dev->GetPixelShader(&oldPs);
-    dev->GetVertexDeclaration(&oldDecl);
-    dev->GetTexture(0, &oldTex);
-    dev->GetStreamSource(0, &oldVb, &oldVbOffset, &oldVbStride);
-    dev->GetStreamSourceFreq(0, &oldVbFreq);
-    dev->GetIndices(&oldIb);
+bool EnsureStateBlocks(IDirect3DDevice9* dev) {
+    if (!dev) return false;
+    if (!g_sbSaved) {
+        if (FAILED(dev->CreateStateBlock(D3DSBT_ALL, &g_sbSaved)) || !g_sbSaved) {
+            return false;
+        }
+    }
+    if (!g_sbOverlay) {
+        if (FAILED(dev->BeginStateBlock())) {
+            return false;
+        }
+        dev->SetVertexShader(nullptr);
+        dev->SetPixelShader(nullptr);
+        dev->SetVertexDeclaration(nullptr);
+        dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+        dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+        dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        dev->SetRenderState(D3DRS_LIGHTING, FALSE);
+        dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+        dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+        dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+        dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+        dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0Fu);
+        dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+        dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+        dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+        dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+        dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+        dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+        dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+        dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+        dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+        dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        dev->SetStreamSourceFreq(0, 1);
+        if (FAILED(dev->EndStateBlock(&g_sbOverlay)) || !g_sbOverlay) {
+            return false;
+        }
+    }
+    return true;
+}
 
-    DWORD rsZ = D3DZB_TRUE, rsZw = TRUE, rsCull = D3DCULL_CCW, rsLight = TRUE;
-    DWORD rsFog = FALSE, rsScissor = FALSE, rsAlphaTest = FALSE, rsSrgb = FALSE;
-    DWORD rsAlphaBlend = FALSE, rsSrc = D3DBLEND_ONE, rsDst = D3DBLEND_ZERO, rsSepAlpha = FALSE;
-    DWORD rsColorWrite = 0x0Fu, rsBlendOp = D3DBLENDOP_ADD, rsStencil = FALSE;
-    dev->GetRenderState(D3DRS_ZENABLE, &rsZ);
-    dev->GetRenderState(D3DRS_ZWRITEENABLE, &rsZw);
-    dev->GetRenderState(D3DRS_CULLMODE, &rsCull);
-    dev->GetRenderState(D3DRS_LIGHTING, &rsLight);
-    dev->GetRenderState(D3DRS_FOGENABLE, &rsFog);
-    dev->GetRenderState(D3DRS_SCISSORTESTENABLE, &rsScissor);
-    dev->GetRenderState(D3DRS_ALPHATESTENABLE, &rsAlphaTest);
-    dev->GetRenderState(D3DRS_SRGBWRITEENABLE, &rsSrgb);
-    dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &rsAlphaBlend);
-    dev->GetRenderState(D3DRS_SRCBLEND, &rsSrc);
-    dev->GetRenderState(D3DRS_DESTBLEND, &rsDst);
-    dev->GetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, &rsSepAlpha);
-    dev->GetRenderState(D3DRS_COLORWRITEENABLE, &rsColorWrite);
-    dev->GetRenderState(D3DRS_BLENDOP, &rsBlendOp);
-    dev->GetRenderState(D3DRS_STENCILENABLE, &rsStencil);
+void RenderOverlaysInPresent(IDirect3DDevice9* dev, bool drawDragon, bool drawFruit) {
+    IDirect3DSurface9* bb = nullptr;
+    if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
+        if (g_cachedBbW < 320 || g_cachedBbH < 240) {
+            D3DSURFACE_DESC desc{};
+            if (SUCCEEDED(bb->GetDesc(&desc))) {
+                g_cachedBbW = (int)desc.Width;
+                g_cachedBbH = (int)desc.Height;
+            }
+        }
+    }
+    if (g_cachedBbW < 320 || g_cachedBbH < 240 || !EnsureStateBlocks(dev)) {
+        if (bb) bb->Release();
+        return;
+    }
 
-    DWORD t0Cop = 0, t0Ca1 = 0, t0Ca2 = 0, t0Aop = 0, t0Aa1 = 0, t0Aa2 = 0, t1Cop = 0, t1Aop = 0;
-    DWORD t0Tci = 0, t0Ttf = 0;
-    dev->GetTextureStageState(0, D3DTSS_COLOROP, &t0Cop);
-    dev->GetTextureStageState(0, D3DTSS_COLORARG1, &t0Ca1);
-    dev->GetTextureStageState(0, D3DTSS_COLORARG2, &t0Ca2);
-    dev->GetTextureStageState(0, D3DTSS_ALPHAOP, &t0Aop);
-    dev->GetTextureStageState(0, D3DTSS_ALPHAARG1, &t0Aa1);
-    dev->GetTextureStageState(0, D3DTSS_ALPHAARG2, &t0Aa2);
-    dev->GetTextureStageState(0, D3DTSS_TEXCOORDINDEX, &t0Tci);
-    dev->GetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, &t0Ttf);
-    dev->GetTextureStageState(1, D3DTSS_COLOROP, &t1Cop);
-    dev->GetTextureStageState(1, D3DTSS_ALPHAOP, &t1Aop);
+    IDirect3DSurface9* curRt = nullptr;
+    bool switchedRt = false;
+    if (bb) {
+        if (SUCCEEDED(dev->GetRenderTarget(0, &curRt)) && curRt != bb) {
+            if (SUCCEEDED(dev->SetRenderTarget(0, bb))) {
+                switchedRt = true;
+            }
+        }
+    }
 
-    DWORD s0Min = 0, s0Mag = 0, s0Mip = 0, s0U = 0, s0V = 0;
-    dev->GetSamplerState(0, D3DSAMP_MINFILTER, &s0Min);
-    dev->GetSamplerState(0, D3DSAMP_MAGFILTER, &s0Mag);
-    dev->GetSamplerState(0, D3DSAMP_MIPFILTER, &s0Mip);
-    dev->GetSamplerState(0, D3DSAMP_ADDRESSU, &s0U);
-    dev->GetSamplerState(0, D3DSAMP_ADDRESSV, &s0V);
+    if (SUCCEEDED(dev->BeginScene())) {
+        g_sbSaved->Capture();
+        g_sbOverlay->Apply();
 
-    D3DVIEWPORT9 oldVp{};
-    bool changedVp = false;
-    if (SUCCEEDED(dev->GetViewport(&oldVp)) && (oldVp.X != 0 || oldVp.Y != 0 || (int)oldVp.Width != bbW || (int)oldVp.Height != bbH)) {
-        D3DVIEWPORT9 fullVp{ 0, 0, (DWORD)bbW, (DWORD)bbH, 0.0f, 1.0f };
+        D3DVIEWPORT9 fullVp{ 0, 0, (DWORD)g_cachedBbW, (DWORD)g_cachedBbH, 0.0f, 1.0f };
         dev->SetViewport(&fullVp);
-        changedVp = true;
+
+        if (drawDragon) DragonUiRender(dev, g_cachedBbW, g_cachedBbH);
+        if (drawFruit)  FruitUiRender(dev, g_cachedBbW, g_cachedBbH);
+
+        g_sbSaved->Apply();
+        dev->EndScene();
+
+        if (!g_loggedFirstDraw.exchange(true)) {
+            char buf[160];
+            snprintf(buf, sizeof(buf),
+                     "First Present StateBlock+VB overlay drawn! backbuf=%dx%d dragon=%d fruit=%d",
+                     g_cachedBbW, g_cachedBbH, (int)drawDragon, (int)drawFruit);
+            LogNative(buf);
+        }
     }
 
-    dev->SetVertexShader(nullptr);
-    dev->SetPixelShader(nullptr);
-    dev->SetVertexDeclaration(nullptr);
-    dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
-    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
-    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
-    dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
-    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
-    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    dev->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
-    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0x0Fu);
-    dev->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
-    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-    dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-    dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-    dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
-    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
-    dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
-    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
-    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
-    dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-    dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-    dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-
-    if (drawDragon) DragonUiRender(dev, bbW, bbH);
-    if (drawFruit)  FruitUiRender(dev, bbW, bbH);
-
-    if (changedVp) dev->SetViewport(&oldVp);
-    dev->SetSamplerState(0, D3DSAMP_MINFILTER, s0Min);
-    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, s0Mag);
-    dev->SetSamplerState(0, D3DSAMP_MIPFILTER, s0Mip);
-    dev->SetSamplerState(0, D3DSAMP_ADDRESSU, s0U);
-    dev->SetSamplerState(0, D3DSAMP_ADDRESSV, s0V);
-    dev->SetTextureStageState(0, D3DTSS_COLOROP, t0Cop);
-    dev->SetTextureStageState(0, D3DTSS_COLORARG1, t0Ca1);
-    dev->SetTextureStageState(0, D3DTSS_COLORARG2, t0Ca2);
-    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, t0Aop);
-    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, t0Aa1);
-    dev->SetTextureStageState(0, D3DTSS_ALPHAARG2, t0Aa2);
-    dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, t0Tci);
-    dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, t0Ttf);
-    dev->SetTextureStageState(1, D3DTSS_COLOROP, t1Cop);
-    dev->SetTextureStageState(1, D3DTSS_ALPHAOP, t1Aop);
-    dev->SetRenderState(D3DRS_ZENABLE, rsZ);
-    dev->SetRenderState(D3DRS_ZWRITEENABLE, rsZw);
-    dev->SetRenderState(D3DRS_CULLMODE, rsCull);
-    dev->SetRenderState(D3DRS_LIGHTING, rsLight);
-    dev->SetRenderState(D3DRS_FOGENABLE, rsFog);
-    dev->SetRenderState(D3DRS_SCISSORTESTENABLE, rsScissor);
-    dev->SetRenderState(D3DRS_ALPHATESTENABLE, rsAlphaTest);
-    dev->SetRenderState(D3DRS_SRGBWRITEENABLE, rsSrgb);
-    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, rsAlphaBlend);
-    dev->SetRenderState(D3DRS_SRCBLEND, rsSrc);
-    dev->SetRenderState(D3DRS_DESTBLEND, rsDst);
-    dev->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, rsSepAlpha);
-    dev->SetRenderState(D3DRS_COLORWRITEENABLE, rsColorWrite);
-    dev->SetRenderState(D3DRS_BLENDOP, rsBlendOp);
-    dev->SetRenderState(D3DRS_STENCILENABLE, rsStencil);
-
-    dev->SetStreamSource(0, oldVb, oldVbOffset, oldVbStride);
-    dev->SetStreamSourceFreq(0, oldVbFreq);
-    dev->SetIndices(oldIb);
-    if (oldVb) oldVb->Release();
-    if (oldIb) oldIb->Release();
-
-    dev->SetTexture(0, oldTex);
-    if (oldFvf != 0) {
-        dev->SetFVF(oldFvf);
-    } else {
-        dev->SetVertexDeclaration(oldDecl);
+    if (switchedRt && curRt) {
+        dev->SetRenderTarget(0, curRt);
     }
-    if (oldDecl) oldDecl->Release();
+    if (curRt) curRt->Release();
+    if (bb) bb->Release();
+}
 
-    dev->SetVertexShader(oldVs);
-    dev->SetPixelShader(oldPs);
-    if (oldTex) oldTex->Release();
-    if (oldVs) oldVs->Release();
-    if (oldPs) oldPs->Release();
-
-    if (!g_loggedFirstDraw.exchange(true)) {
-        char buf[256];
-        snprintf(buf, sizeof(buf),
-                 "First fast EndScene overlay drawn! backbuf=%dx%d dragon=%d fruit=%d oldVb=0x%p stride=%u oldIb=0x%p oldFvf=0x%lx oldDecl=0x%p oldVs=0x%p oldPs=0x%p",
-                 bbW, bbH, (int)drawDragon, (int)drawFruit,
-                 (void*)oldVb, oldVbStride, (void*)oldIb, (unsigned long)oldFvf,
-                 (void*)oldDecl, (void*)oldVs, (void*)oldPs);
-        LogNative(buf);
+void UnhookDeviceVtableOnly() {
+    if (g_patchedVtable && g_origReset && g_origPresent) {
+        DWORD oldProt = 0;
+        if (VirtualProtect(&g_patchedVtable[16], sizeof(void*) * 4, PAGE_EXECUTE_READWRITE, &oldProt)) {
+            g_patchedVtable[16] = reinterpret_cast<void*>(g_origReset);
+            g_patchedVtable[17] = reinterpret_cast<void*>(g_origPresent);
+            VirtualProtect(&g_patchedVtable[16], sizeof(void*) * 4, oldProt, &oldProt);
+        }
+        g_patchedVtable = nullptr;
     }
 }
 
-static int g_cachedBbW = 0;
-static int g_cachedBbH = 0;
-
-HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
+HRESULT STDMETHODCALLTYPE Hooked_Present(IDirect3DDevice9* dev, CONST RECT* pSourceRect, CONST RECT* pDestRect,
+                                         HWND hDestWindowOverride, CONST RGNDATA* pDirtyRegion) {
     if (!g_uiStarted.exchange(true)) {
+        QueryPerformanceFrequency(&g_qpcFreq);
+        QueryPerformanceCounter(&g_fpsWindowStart);
         FruitUiInit();
         DragonUiInit();
     }
@@ -247,33 +230,12 @@ HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
         AradNativeInit();
     }
 
-    // 零开销快路径：当面板关闭且无龙袍按钮可显示时，直接放行原生 EndScene
-    bool drawFruit  = g_cachedInTown && FruitUiIsPanelOpen();
-    bool drawDragon = g_cachedInTown && DragonUiShouldRender();
-    if (drawFruit || drawDragon) {
-        IDirect3DSurface9* bb = nullptr;
-        IDirect3DSurface9* curRt = nullptr;
-        if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
-            if (SUCCEEDED(dev->GetRenderTarget(0, &curRt)) && curRt == bb) {
-                if (g_cachedBbW < 320 || g_cachedBbH < 240) {
-                    D3DSURFACE_DESC desc{};
-                    if (SUCCEEDED(bb->GetDesc(&desc))) {
-                        g_cachedBbW = (int)desc.Width;
-                        g_cachedBbH = (int)desc.Height;
-                    }
-                }
-                if (g_cachedBbW >= 320 && g_cachedBbH >= 240) {
-                    RenderOverlaysInScene(dev, g_cachedBbW, g_cachedBbH, drawDragon, drawFruit);
-                }
-            }
-            if (curRt) curRt->Release();
-            bb->Release();
-        }
+    if (g_disableD3DOverlay.load(std::memory_order_relaxed)) {
+        FnPresent orig = g_origPresent;
+        UnhookDeviceVtableOnly();
+        return orig(dev, pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion);
     }
 
-    HRESULT hr = g_origEndScene(dev);
-
-    // 场景外每 250ms 轮询城镇状态并同步活动栏图标，避免在 BeginScene..EndScene 内触发表格/贴图创建
     DWORD now = GetTickCount();
     if (g_lastTickMs == 0 || now - g_lastTickMs >= 250) {
         g_lastTickMs = now;
@@ -287,10 +249,55 @@ HRESULT STDMETHODCALLTYPE Hooked_EndScene(IDirect3DDevice9* dev) {
         DragonUiTick(inTown);
     }
 
+    // 零开销快路径：当面板关闭且无龙袍按钮可显示时，完全不触碰 D3D9 状态或 COM 对象
+    bool drawFruit  = g_cachedInTown && FruitUiIsPanelOpen();
+    bool drawDragon = g_cachedInTown && DragonUiShouldRender();
+
+    LARGE_INTEGER t0{}, t1{};
+    if (g_qpcFreq.QuadPart > 0) QueryPerformanceCounter(&t0);
+
+    if (drawFruit || drawDragon) {
+        RenderOverlaysInPresent(dev, drawDragon, drawFruit);
+    }
+
+    LARGE_INTEGER tOv{};
+    if (g_qpcFreq.QuadPart > 0) {
+        QueryPerformanceCounter(&tOv);
+        g_overlayAccumUs += (double)(tOv.QuadPart - t0.QuadPart) * 1e6 / (double)g_qpcFreq.QuadPart;
+    }
+
+    HRESULT hr = g_origPresent(dev, pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion);
+
+    if (g_qpcFreq.QuadPart > 0) {
+        QueryPerformanceCounter(&t1);
+        g_presentAccumMs += (double)(t1.QuadPart - tOv.QuadPart) * 1e3 / (double)g_qpcFreq.QuadPart;
+        g_fpsFrames++;
+        double winSec = (double)(t1.QuadPart - g_fpsWindowStart.QuadPart) / (double)g_qpcFreq.QuadPart;
+        if (winSec >= 2.0) {
+            if (g_fpsLogLines < 180) {
+                double fps = (winSec > 0.0) ? ((double)g_fpsFrames / winSec) : 0.0;
+                double avgPresMs = (g_fpsFrames > 0) ? (g_presentAccumMs / g_fpsFrames) : 0.0;
+                double avgOvUs   = (g_fpsFrames > 0) ? (g_overlayAccumUs / g_fpsFrames) : 0.0;
+                char buf[160];
+                snprintf(buf, sizeof(buf),
+                         "fps=%.1f present_ms=%.2f overlay_us=%.1f inTown=%d dragon=%d fruit=%d bb=%dx%d",
+                         fps, avgPresMs, avgOvUs, (int)g_cachedInTown, (int)drawDragon, (int)drawFruit,
+                         g_cachedBbW, g_cachedBbH);
+                AppendLogFile("dnf95_fps_diag.log", buf);
+                g_fpsLogLines++;
+            }
+            g_fpsWindowStart = t1;
+            g_fpsFrames = 0;
+            g_presentAccumMs = 0.0;
+            g_overlayAccumUs = 0.0;
+        }
+    }
+
     return hr;
 }
 
 HRESULT STDMETHODCALLTYPE Hooked_Reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pPresentationParameters) {
+    ReleaseStateBlocks();
     FruitUiOnLostDevice();
     DragonUiOnLostDevice();
     g_cachedBbW = 0;
@@ -313,14 +320,14 @@ void InstallDeviceVtableHooks(IDirect3DDevice9* realDev) {
     if (!vtable || g_patchedVtable == vtable) return;
 
     DWORD oldProt = 0;
-    if (VirtualProtect(&vtable[16], sizeof(void*) * 30, PAGE_EXECUTE_READWRITE, &oldProt)) {
-        if (!g_origReset)    g_origReset    = reinterpret_cast<FnReset>(vtable[16]);
-        if (!g_origEndScene) g_origEndScene = reinterpret_cast<FnEndScene>(vtable[42]);
+    if (VirtualProtect(&vtable[16], sizeof(void*) * 4, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        if (!g_origReset)   g_origReset   = reinterpret_cast<FnReset>(vtable[16]);
+        if (!g_origPresent) g_origPresent = reinterpret_cast<FnPresent>(vtable[17]);
         vtable[16] = reinterpret_cast<void*>(&Hooked_Reset);
-        vtable[42] = reinterpret_cast<void*>(&Hooked_EndScene);
-        VirtualProtect(&vtable[16], sizeof(void*) * 30, oldProt, &oldProt);
+        vtable[17] = reinterpret_cast<void*>(&Hooked_Present);
+        VirtualProtect(&vtable[16], sizeof(void*) * 4, oldProt, &oldProt);
         g_patchedVtable = vtable;
-        LogNative("Patched real IDirect3DDevice9 vtable[16]=Reset & vtable[42]=EndScene (no proxy wrapper).");
+        LogNative("Patched real IDirect3DDevice9 vtable[16]=Reset & vtable[17]=Present (EndScene untouched, StateBlock+VB).");
     } else {
         LogNative("FAILED VirtualProtect on real IDirect3DDevice9 vtable.");
     }
@@ -355,8 +362,7 @@ public:
     HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE devType, HWND hFocusWindow, DWORD flags,
                                            D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** ppDev) override {
         IDirect3DDevice9* realDev = nullptr;
-        DWORD safeFlags = flags & ~D3DCREATE_PUREDEVICE;
-        HRESULT hr = real_->CreateDevice(adapter, devType, hFocusWindow, safeFlags, pp, &realDev);
+        HRESULT hr = real_->CreateDevice(adapter, devType, hFocusWindow, flags, pp, &realDev);
         if (SUCCEEDED(hr) && realDev && ppDev) {
             if (pp && pp->BackBufferWidth >= 320 && pp->BackBufferHeight >= 240) {
                 g_cachedBbW = (int)pp->BackBufferWidth;
@@ -366,12 +372,17 @@ public:
                 g_cachedBbH = 0;
             }
             HWND targetHwnd = (pp && pp->hDeviceWindow) ? pp->hDeviceWindow : hFocusWindow;
-            EnsureWndProcHooked(targetHwnd);
+            if (!g_disableD3DOverlay.load(std::memory_order_relaxed)) {
+                EnsureWndProcHooked(targetHwnd);
+            }
             InstallDeviceVtableHooks(realDev);
             *ppDev = realDev;
-            char buf[160];
-            snprintf(buf, sizeof(buf), "CreateDevice direct realDev hooked! hwnd=0x%p backbuf=%ux%u windowed=%d",
-                     (void*)targetHwnd, pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0, pp ? (int)pp->Windowed : -1);
+            char buf[192];
+            snprintf(buf, sizeof(buf),
+                     "CreateDevice hooked (flags=0x%lx)! hwnd=0x%p backbuf=%ux%u windowed=%d disableOverlay=%d",
+                     (unsigned long)flags, (void*)targetHwnd,
+                     pp ? pp->BackBufferWidth : 0, pp ? pp->BackBufferHeight : 0,
+                     pp ? (int)pp->Windowed : -1, (int)g_disableD3DOverlay.load());
             LogNative(buf);
             return hr;
         }
@@ -435,6 +446,7 @@ bool IsHostAradExe() {
 
 void InstallD3D9IatHookIfArad() {
     if (!IsHostAradExe()) return;
+    g_disableD3DOverlay.store(ReadDisableD3DOverlayIni(), std::memory_order_relaxed);
     HMODULE mainMod = GetModuleHandleW(nullptr);
     bool ok = PatchIat(mainMod, "d3d9.dll", "Direct3DCreate9",
                        reinterpret_cast<void*>(&Hook_Direct3DCreate9),
@@ -444,15 +456,8 @@ void InstallD3D9IatHookIfArad() {
 }
 
 void UninstallD3D9Hook() {
-    if (g_patchedVtable && g_origReset && g_origEndScene) {
-        DWORD oldProt = 0;
-        if (VirtualProtect(&g_patchedVtable[16], sizeof(void*) * 30, PAGE_EXECUTE_READWRITE, &oldProt)) {
-            g_patchedVtable[16] = reinterpret_cast<void*>(g_origReset);
-            g_patchedVtable[42] = reinterpret_cast<void*>(g_origEndScene);
-            VirtualProtect(&g_patchedVtable[16], sizeof(void*) * 30, oldProt, &oldProt);
-        }
-        g_patchedVtable = nullptr;
-    }
+    UnhookDeviceVtableOnly();
+    ReleaseStateBlocks();
     if (g_gameHwnd && g_origWndProc && IsWindow(g_gameHwnd)) {
         SetWindowLongPtrW(g_gameHwnd, GWLP_WNDPROC, (LONG_PTR)g_origWndProc);
         g_origWndProc = nullptr;

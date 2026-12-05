@@ -18,8 +18,12 @@ constexpr uintptr_t kVaEventBarSingleton      = 0x062D9CA0u;
 constexpr uintptr_t kVaEventBarInitFlag       = 0x062D9D8Cu;
 constexpr uint32_t  kFruitHudButtonId         = 1186u;
 
-// 安徒恩团队频道入口卡片（Channel 19, type 0x17）前置任务检查跳转补丁
+// 安徒恩团队频道入口卡片（Channel 19, type 0x17）前置任务检查跳转与锁定提示弹窗补丁
 constexpr uintptr_t kVaAntonRaidFilter        = 0x01713566u;
+constexpr uintptr_t kDefault95JpBase          = 0x10000000u;
+constexpr uintptr_t kRva95JpAntonElseJmp      = 0x0001E678u;
+constexpr uintptr_t kVaAntonGetStrPopup       = 0x017147C3u;
+constexpr uintptr_t kVaAntonLoopContinue      = 0x017147DCu;
 // 变身外形加载 & 紫烟特效派发（抑制龙袍变身/解除紫烟并直接挂接全职业原生 transition .ani）
 constexpr uintptr_t kVaLoadDisguiseFormA      = 0x02A94A00u;
 constexpr uintptr_t kVaLoadDisguiseFormB      = 0x02A94D30u;
@@ -55,16 +59,20 @@ struct DragonRenderSlot {
     uint32_t pendingId;
     DWORD    pendingTick;
     uint32_t activeId;
+    uint32_t lastDragonId;
     DWORD    lastUsedTick;
 };
 
 std::atomic<bool> g_aradReady{false};
 std::atomic<bool> g_btnHookInstalled{false};
 std::atomic<bool> g_antonPatched{false};
+std::atomic<bool> g_antonPopupPatched{false};
 std::atomic<bool> g_dragonHooksInstalled{false};
 uintptr_t g_slide = 0;
 BYTE g_origBtnBytes[5]{};
 BYTE g_origAntonByte = 0x75;
+uintptr_t g_antonPopupPtrAddr = 0;
+uintptr_t g_origAntonPopupTarget = 0;
 BYTE g_origLoadFormABytes[5]{};
 BYTE g_origLoadFormBBytes[5]{};
 BYTE g_origSmokeBytes[5]{};
@@ -128,7 +136,7 @@ DragonRenderSlot* FindOrAllocSlot(void* renderObj, bool createIfMissing) {
     }
     if (!createIfMissing) return nullptr;
     if (!oldest) oldest = &g_dragonSlots[0];
-    *oldest = DragonRenderSlot{ renderObj, 0, 0, 0, now };
+    *oldest = DragonRenderSlot{ renderObj, 0, 0, 0, 0, now };
     return oldest;
 }
 
@@ -140,6 +148,7 @@ void RecordPendingDisguise(void* renderObj, int type, int id) {
         if (DragonRenderSlot* slot = FindOrAllocSlot(renderObj, true)) {
             slot->pendingId = static_cast<uint32_t>(id);
             slot->pendingTick = GetTickCount();
+            slot->lastDragonId = static_cast<uint32_t>(id);
         }
     } else if (DragonRenderSlot* slot = FindOrAllocSlot(renderObj, false)) {
         slot->pendingId = 0;
@@ -212,6 +221,7 @@ void __attribute__((thiscall)) HookedSpawnDisguiseSmoke(void* renderObj) {
 
     uint32_t applyId = 0;
     uint32_t activeId = 0;
+    uint32_t lastDragonId = 0;
     EnterCriticalSection(&g_dragonCs);
     DragonRenderSlot* slot = FindOrAllocSlot(renderObj, false);
     if (slot) {
@@ -221,6 +231,7 @@ void __attribute__((thiscall)) HookedSpawnDisguiseSmoke(void* renderObj) {
             slot->activeId = applyId;
         }
         activeId = slot->activeId;
+        lastDragonId = slot->lastDragonId;
     }
     LeaveCriticalSection(&g_dragonCs);
 
@@ -236,11 +247,15 @@ void __attribute__((thiscall)) HookedSpawnDisguiseSmoke(void* renderObj) {
         if (!cancelEntry && activeId != 0) {
             cancelEntry = FindDragonTransition(activeId);
         }
+        if (!cancelEntry && lastDragonId != 0) {
+            cancelEntry = FindDragonTransition(lastDragonId);
+        }
         if (cancelEntry) {
             EnterCriticalSection(&g_dragonCs);
             if (DragonRenderSlot* s = FindOrAllocSlot(renderObj, false)) {
                 s->activeId = 0;
                 s->pendingId = 0;
+                s->lastDragonId = 0;
             }
             LeaveCriticalSection(&g_dragonCs);
             SpawnNativeDetachedAni(renderObj, cancelEntry->cancelAniW);
@@ -394,6 +409,50 @@ void AradNativeInit() {
             if (okA && okB && okS) {
                 g_dragonHooksInstalled.store(true);
                 LogNativeLine("Installed native Dragon Robe transition hooks (0x02A94A00, 0x02A94D30, 0x02A9A030).");
+
+                // 3) 修复 95JP.dll 未完成安徒恩前置任务点击安徒恩卡片静默丢弃的问题，改为复用原生弹窗提示 0xB720
+                HMODULE mod95 = GetModuleHandleW(L"95JP.dll");
+                if (mod95) {
+                    uintptr_t base95 = reinterpret_cast<uintptr_t>(mod95);
+                    uintptr_t vaJmp = base95 + kRva95JpAntonElseJmp;
+                    static const BYTE kExpIndirectJmp[2] = { 0xFF, 0x25 };
+                    static const BYTE kExpPopupCall[5]   = { 0xE8, 0x28, 0x81, 0x6C, 0x02 };
+                    if (CheckBytes(vaJmp, kExpIndirectJmp, 2) &&
+                        CheckBytes(kVaAntonGetStrPopup + g_slide, kExpPopupCall, sizeof(kExpPopupCall))) {
+                        uintptr_t ptrAddr = *reinterpret_cast<const uintptr_t*>(vaJmp + 2);
+                        if (IsReadablePtr(reinterpret_cast<const void*>(ptrAddr), sizeof(uintptr_t))) {
+                            uintptr_t curTarget = *reinterpret_cast<const uintptr_t*>(ptrAddr);
+                            if (curTarget == (kVaAntonLoopContinue + g_slide)) {
+                                BYTE* stub = g_trampPage + 64;
+                                stub[0] = 0x6A; stub[1] = 0x00; // push 0
+                                stub[2] = 0x68;
+                                uint32_t msgId = 0x0000B720u;
+                                memcpy(&stub[3], &msgId, 4);     // push 0xB720
+                                stub[7] = 0xE9;
+                                uintptr_t popupVa = kVaAntonGetStrPopup + g_slide;
+                                int32_t relPopup = static_cast<int32_t>(popupVa - (reinterpret_cast<uintptr_t>(&stub[7]) + 5u));
+                                memcpy(&stub[8], &relPopup, 4);  // jmp 0x017147C3
+                                FlushInstructionCache(GetCurrentProcess(), stub, 12);
+
+                                DWORD oldPtrProt = 0;
+                                if (VirtualProtect(reinterpret_cast<void*>(ptrAddr), sizeof(uintptr_t), PAGE_READWRITE, &oldPtrProt)) {
+                                    g_antonPopupPtrAddr = ptrAddr;
+                                    g_origAntonPopupTarget = curTarget;
+                                    *reinterpret_cast<uintptr_t*>(ptrAddr) = reinterpret_cast<uintptr_t>(stub);
+                                    VirtualProtect(reinterpret_cast<void*>(ptrAddr), sizeof(uintptr_t), oldPtrProt, &oldPtrProt);
+                                    g_antonPopupPatched.store(true);
+                                    LogNativeLine("Patched 95JP.dll Anton locked click target -> native notice 0xB720 (0x017147C3).");
+                                }
+                            } else {
+                                LogNativeLine("95JP.dll Anton else target mismatch; skipping notice patch.");
+                            }
+                        }
+                    } else {
+                        LogNativeLine("95JP.dll Anton branch signature mismatch; skipping notice patch.");
+                    }
+                } else {
+                    LogNativeLine("95JP.dll not loaded during AradNativeInit; skipping Anton notice patch.");
+                }
             } else {
                 if (okA) RestorePatchBytes(vaFormA, g_origLoadFormABytes, 5);
                 if (okB) RestorePatchBytes(vaFormB, g_origLoadFormBBytes, 5);
@@ -409,6 +468,15 @@ void AradNativeInit() {
 }
 
 void AradNativeShutdown() {
+    if (g_antonPopupPatched.exchange(false) && g_antonPopupPtrAddr && g_origAntonPopupTarget) {
+        DWORD oldPtrProt = 0;
+        if (VirtualProtect(reinterpret_cast<void*>(g_antonPopupPtrAddr), sizeof(uintptr_t), PAGE_READWRITE, &oldPtrProt)) {
+            *reinterpret_cast<uintptr_t*>(g_antonPopupPtrAddr) = g_origAntonPopupTarget;
+            VirtualProtect(reinterpret_cast<void*>(g_antonPopupPtrAddr), sizeof(uintptr_t), oldPtrProt, &oldPtrProt);
+        }
+        g_antonPopupPtrAddr = 0;
+        g_origAntonPopupTarget = 0;
+    }
     if (g_dragonHooksInstalled.exchange(false)) {
         RestorePatchBytes(kVaLoadDisguiseFormA + g_slide, g_origLoadFormABytes, 5);
         RestorePatchBytes(kVaLoadDisguiseFormB + g_slide, g_origLoadFormBBytes, 5);

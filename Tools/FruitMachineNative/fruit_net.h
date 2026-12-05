@@ -63,6 +63,8 @@ struct FruitSpinResponse {
 
 struct FruitSharedState {
     std::mutex mtx;
+    std::atomic<bool> featureEnabledAtom{true};
+    std::atomic<bool> dragonVisibleAtom{false};
     bool initialized = false;
     bool hasAuth = false;
     bool featureEnabled = true;

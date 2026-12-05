@@ -148,6 +148,8 @@ struct UiRuntime {
     Bitmap* panelBmp = nullptr;
 
     IDirect3DTexture9* panelTex = nullptr;
+    IDirect3DVertexBuffer9* panelVb = nullptr;
+    float vbX = -1.0f, vbY = -1.0f, vbW = -1.0f, vbH = -1.0f;
     bool panelUploaded = false;
 };
 
@@ -833,20 +835,40 @@ bool UploadBitmapToTexture(IDirect3DDevice9* dev, Bitmap* bmp, IDirect3DTexture9
     return ok;
 }
 
-void DrawQuad(IDirect3DDevice9* dev, IDirect3DTexture9* tex, float x, float y, float w, float h, DWORD tint = 0xFFFFFFFF) {
+bool EnsureAndUploadPanelVb(IDirect3DDevice9* dev, float x, float y, float w, float h) {
+    if (!dev) return false;
+    if (!g_ui.panelVb) {
+        if (FAILED(dev->CreateVertexBuffer(sizeof(ScreenVertex) * 4,
+                                           D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+                                           kVertexFvf, D3DPOOL_DEFAULT, &g_ui.panelVb, nullptr))) {
+            return false;
+        }
+        g_ui.vbW = -1.0f;
+    }
+    if (g_ui.vbX != x || g_ui.vbY != y || g_ui.vbW != w || g_ui.vbH != h) {
+        ScreenVertex* verts = nullptr;
+        if (FAILED(g_ui.panelVb->Lock(0, sizeof(ScreenVertex) * 4, reinterpret_cast<void**>(&verts), D3DLOCK_DISCARD)) || !verts)
+            return false;
+        // D3D9 像素中心 -0.5 偏移确保文字/线条绝对清晰无模糊
+        float x0 = x - 0.5f, y0 = y - 0.5f;
+        float x1 = x + w - 0.5f, y1 = y + h - 0.5f;
+        verts[0] = {x0, y0, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 0.0f};
+        verts[1] = {x1, y0, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 0.0f};
+        verts[2] = {x0, y1, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 1.0f};
+        verts[3] = {x1, y1, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 1.0f};
+        g_ui.panelVb->Unlock();
+        g_ui.vbX = x; g_ui.vbY = y; g_ui.vbW = w; g_ui.vbH = h;
+    }
+    return true;
+}
+
+void DrawQuad(IDirect3DDevice9* dev, IDirect3DTexture9* tex, float x, float y, float w, float h) {
     if (!dev || !tex) return;
-    // D3D9 像素中心 -0.5 偏移确保文字/线条绝对清晰无模糊
-    float x0 = x - 0.5f, y0 = y - 0.5f;
-    float x1 = x + w - 0.5f, y1 = y + h - 0.5f;
-    ScreenVertex verts[4] = {
-        {x0, y0, 0.0f, 1.0f, tint, 0.0f, 0.0f},
-        {x1, y0, 0.0f, 1.0f, tint, 1.0f, 0.0f},
-        {x0, y1, 0.0f, 1.0f, tint, 0.0f, 1.0f},
-        {x1, y1, 0.0f, 1.0f, tint, 1.0f, 1.0f}
-    };
+    if (!EnsureAndUploadPanelVb(dev, x, y, w, h)) return;
     dev->SetTexture(0, tex);
     dev->SetFVF(kVertexFvf);
-    dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, verts, sizeof(ScreenVertex));
+    dev->SetStreamSource(0, g_ui.panelVb, 0, sizeof(ScreenVertex));
+    dev->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
 }
 
 void FinishSpinAndSettle() {
@@ -1112,6 +1134,8 @@ void FruitUiShutdown() {
 
 void FruitUiOnLostDevice() {
     if (g_ui.panelTex) { g_ui.panelTex->Release(); g_ui.panelTex = nullptr; }
+    if (g_ui.panelVb)  { g_ui.panelVb->Release();  g_ui.panelVb = nullptr; }
+    g_ui.vbX = -1.0f; g_ui.vbY = -1.0f; g_ui.vbW = -1.0f; g_ui.vbH = -1.0f;
     g_ui.panelUploaded = false;
 }
 
@@ -1143,8 +1167,7 @@ bool FruitUiIsPanelOpen() {
 }
 
 bool FruitUiIsEnabled() {
-    std::lock_guard<std::mutex> lk(g_ui.shared.mtx);
-    return g_ui.shared.featureEnabled;
+    return g_ui.shared.featureEnabledAtom.load(std::memory_order_relaxed);
 }
 
 FruitSharedState* FruitUiGetSharedState() {
@@ -1154,9 +1177,7 @@ FruitSharedState* FruitUiGetSharedState() {
 void FruitUiRender(IDirect3DDevice9* dev, int backbufW, int backbufH) {
     if (!g_ui.gdiReady || !dev || !g_ui.isOpen) return;
 
-    bool enabled = true;
-    { std::lock_guard<std::mutex> lk(g_ui.shared.mtx); enabled = g_ui.shared.featureEnabled; }
-    if (!enabled) {
+    if (!g_ui.shared.featureEnabledAtom.load(std::memory_order_relaxed)) {
         g_ui.isOpen = false;
         return;
     }
@@ -1176,9 +1197,7 @@ void FruitUiRender(IDirect3DDevice9* dev, int backbufW, int backbufH) {
 
 bool FruitUiHandleWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (!g_ui.gdiReady || !g_ui.isOpen) return false;
-    bool enabled = true;
-    { std::lock_guard<std::mutex> lk(g_ui.shared.mtx); enabled = g_ui.shared.featureEnabled; }
-    if (!enabled) return false;
+    if (!g_ui.shared.featureEnabledAtom.load(std::memory_order_relaxed)) return false;
 
     if (msg == WM_KEYDOWN) {
         if (wParam == VK_ESCAPE) {

@@ -588,6 +588,19 @@ internal sealed partial class QuestQuickClearPlan
                     Add(quest); AddLinked(quest); progressed = true;
                 }
             } while (progressed);
+            if (levelUpTicket is not null && expected.Level >= 85)
+            {
+                ReadOnlySpan<int> raidUnlockQuests = expected.Level >= 95
+                    ? [3779, 12829, 4872, 2903, 8672, 8935]
+                    : expected.Level >= 90
+                        ? [3779, 12829, 4872, 2903]
+                        : [3779, 12829];
+                foreach (int raidQuestId in raidUnlockQuests)
+                {
+                    if (quests.TryGet(raidQuestId, out var raidQuest))
+                        Add(raidQuest);
+                }
+            }
             if (remainingAnswers.Count != 0) throw new InvalidDataException("手册回答不属于当前可达问题");
             if (questions.Count > byte.MaxValue) throw new NotSupportedException("手册本批问题超过1381数量范围");
             if (scope.Count == 0 && questions.Count == 0 && levelUpTicket is null) throw new InvalidDataException("截止等级内没有可用手册主线");

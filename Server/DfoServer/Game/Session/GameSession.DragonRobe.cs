@@ -179,7 +179,7 @@ internal sealed partial class GameSession
                     DragonRobe = visual with
                     {
                         SummonActive = false,
-                        TownEffectPhase = DragonRobeTownEffectPhase.TransformCancel,
+                        TownEffectPhase = DragonRobeTownEffectPhase.None,
                         TownEffectToken = nextToken
                     }
                 };
